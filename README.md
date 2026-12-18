@@ -1,6 +1,6 @@
-# Turtle Log
+# /sys/health
 
-A two-week health & habits logger, built as an installable PWA. The app (`app/`) is
+A health & habits logger for everyday, open-ended use, built as an installable PWA. The app (`app/`) is
 vanilla JS with no dependencies and makes no network requests: your data stays on the
 phone (IndexedDB) until you export it. Playwright is used for tests only.
 
@@ -9,15 +9,15 @@ phone (IndexedDB) until you export it. Playwright is used for tests only.
 ```
 app/                     ← everything that ships (deployed to GitHub Pages)
   logic.js               pure functions + config + field SCHEMA (no DOM, no storage, no clock)
-  db.js                  IndexedDB: entries, photos, drafts
-  backup.js              export/import zip (storage, no DOM)
+  db.js                  IndexedDB: entries, photos, drafts, backup bookkeeping
+  backup.js              incremental / date-range / full export, and import (storage, no DOM)
   zip.js                 minimal uncompressed ZIP writer/reader with CRC-32
   app.js                 UI only: renders, collects input, routes
   sw.js                  offline cache (bump VERSION when you change anything)
   index.html, styles.css, manifest.webmanifest, icons/, fonts/
 tools/
   serve.mjs              tiny static server for dev/tests
-  simulate.mjs           deterministic N-day study generator → importable zip
+  simulate.mjs           deterministic N-day data generator → importable zip
   run-unit.mjs           runs unit tests in 5 timezones
 tests/unit/              node:test — logic, dates/DST, zip, schema/export, simulator, offline cache list
 tests/e2e/               Playwright — storage integration, user flows, human errors, layout audit, offline/privacy
@@ -46,7 +46,7 @@ npm run serve                     # http://localhost:4173
 npm test                          # unit (5 timezones) + browser suites
 npm run test:unit:quick           # unit tests, current timezone only
 npx playwright test --ui          # browse/debug browser tests interactively
-npm run simulate                  # writes simulated-study.zip (import it from Settings)
+npm run simulate                  # writes simulated-log.zip (import it from Settings)
 node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
 ```
 
@@ -59,21 +59,27 @@ node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
   - entry summaries, schema consistency, export README completeness
   - zip round-trip, also validated by Python's `zipfile` and `unzip -t`
   - export/import round-trip and rejection of bad backups
+  - what each backup holds: new since the last export (edits included), a date range, or everything
+  - backups from earlier versions still import (frozen fixtures in `tests/fixtures/`)
   - simulator determinism and realism
   - offline-cache completeness
 - **Integration** (real IndexedDB in Chrome):
   - entries and photos are saved and deleted atomically, with no orphaned photos
   - export → wipe → import restores the data byte for byte
   - importing twice is idempotent, and a bad backup changes nothing
-  - upgrading from the v1 database keeps existing data
+  - importing a series of incremental backups in order rebuilds the data, deletions included
 - **End to end:**
   - a full day of logging, then export
+  - Export writes only what's new; a second export with nothing new writes no file
+  - date-range and "Everything" exports
+  - camera photos are also saved, full size, to Downloads (gallery picks aren't)
+  - opening a meal doesn't open the camera by itself
   - photo downscaling and EXIF rotation
   - past-day and before-4 am entries land on the right day
   - waist field only on Mon/Wed/Fri
   - jumping to the new day overnight
   - bed/wake times prefilled from the previous morning
-  - importing a 14-day simulated study through the UI
+  - importing two weeks of simulated data through the UI
 - **Human errors:**
   - the back gesture, the header ‹, a reload (app killed) or a rotation mid-entry never lose work: drafts can be resumed
   - every removal is confirmed: Cancel with changes, photo removal, entry deletion, discarding a draft, and Delete all (two steps plus typing DELETE)
@@ -101,10 +107,14 @@ Every browser test also fails if the page throws or logs a console error.
 ## Daily use
 
 - **Morning card (~45 s):** weight, waist (Mon/Wed/Fri), sleep, energy, today's planned activity.
-- **Quick buttons:** Meal opens the camera straight away; Drink/Activity/Measure/Note are tap-and-save.
+- **Quick buttons:** Meal, Drink, Activity, Measure, Note. Tap 📷 Camera to take a photo: it's attached to
+  the entry and the full-size original is also saved to Downloads (Google Photos can show that folder).
 - **Evening card (~45 s):** whether the plan happened, what got in the way, stress, energy, caffeine.
 - **Voice:** tap 🎤 on Gboard in any text box.
 - **Interrupted?** Back out any time: your entry is kept as a draft on the home screen.
 - **Forgot something?** Use ‹ › to go to that day, or the "1h ago" buttons / time field. Tap any entry to edit it.
 - A "day" runs 4 am → 4 am. Set two phone alarms as check-in reminders.
-- **Export** from Settings regularly; the zip includes a README.txt describing every field, ready to hand to an LLM for analysis.
+- **Export** from Settings regularly. By default it saves only entries added or changed since the last
+  export (plus deletions), so each zip is small and nothing is duplicated; choose **Date range** or
+  **Everything** for more. To rebuild everything, import the zips in order. Each zip includes a README.txt
+  describing every field, ready to hand to an LLM for analysis.

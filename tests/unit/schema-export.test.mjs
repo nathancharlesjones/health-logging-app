@@ -23,7 +23,7 @@ test('schema is internally consistent', () => {
   }
 });
 
-test('export README documents every kind and every field (so the end-of-study analysis can read it)', () => {
+test('export README documents every kind and every field (so an LLM analysis can read it)', () => {
   const readme = exportReadme();
   for (const [kind, fields] of Object.entries(SCHEMA)) {
     assert.match(readme, new RegExp(`\\b${kind}\\b`));
@@ -32,7 +32,7 @@ test('export README documents every kind and every field (so the end-of-study an
 });
 
 const roundTrip = (entries, photos) => {
-  const files = buildExportFiles({ entries, photos, startDay: '2026-11-16', now: new Date(), timezone: 'America/Chicago' });
+  const files = buildExportFiles({ entries, photos, now: new Date(), timezone: 'America/Chicago' });
   return makeZip(files).arrayBuffer().then((buf) => parseExportFiles(readZip(buf)));
 };
 
@@ -43,16 +43,15 @@ test('export -> zip -> import round-trips a whole simulated study exactly', asyn
   assert.deepEqual(sort(back.entries), sort(entries));
   assert.deepEqual(sort(back.photos).map((p) => [p.id, p.type, Buffer.from(p.data).toString('hex')]),
     sort(photos).map((p) => [p.id, p.type, Buffer.from(p.data).toString('hex')]));
-  assert.equal(back.meta.study_start_day, '2026-11-16');
 });
 
 test('import rejects bad backups with readable errors (before anything is written)', async () => {
   const good = simulateStudy({ seed: 3, days: 2 });
   const json = (obj) => [{ name: 'entries.json', data: enc.encode(typeof obj === 'string' ? obj : JSON.stringify(obj)) }];
-  const meta = (o) => ({ app: 'turtle-log', schema: 1, entries: [], ...o });
+  const meta = (o) => ({ app: 'sys-health', schema: 1, entries: [], ...o });
   assert.throws(() => parseExportFiles([]), /no entries\.json/);
   assert.throws(() => parseExportFiles(json('{oops')), /not valid JSON/);
-  assert.throws(() => parseExportFiles(json(meta({ app: 'other' }))), /not a Turtle Log export/);
+  assert.throws(() => parseExportFiles(json(meta({ app: 'other' }))), /not a \/sys\/health export/);
   assert.throws(() => parseExportFiles(json(meta({ schema: 99 }))), /newer version/);
   assert.throws(() => parseExportFiles(json(meta({ entries: [{ id: 'x', kind: 'bogus', occurred_at: 'x', fields: {}, photos: [] }] }))), /Entry 1.*malformed/);
   const withPhoto = good.entries.find((e) => e.photos.length);
@@ -81,7 +80,7 @@ test('simulator: every simulated entry is something the app itself would accept'
 
 test('simulator: one morning and one evening per day, plus after-midnight snacks on the right day', () => {
   const start = '2026-11-16';
-  const { entries } = simulateStudy({ seed: 1, startDay: start });
+  const { entries } = simulateStudy({ seed: 1, startDay: start, days: 14 });
   for (let i = 0; i < 14; i++) {
     const day = addDays(start, i);
     for (const k of ['morning', 'evening']) assert.equal(entries.filter((e) => e.day === day && e.kind === k).length, 1, `${day} ${k}`);

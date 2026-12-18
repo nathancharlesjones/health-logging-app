@@ -109,7 +109,7 @@ async function audit(page, testInfo, screen) {
   return problems.map((p) => `[${screen}] ${p}`);
 }
 
-// Each screen: how to get there from a seeded home screen (study day 1).
+// Each screen: how to get there from a seeded home screen.
 const SCREENS = {
   'home (busy day)': async () => {},
   ...Object.fromEntries(['meal', 'drink', 'activity', 'measure', 'note'].map((k) => [`new ${k}`, (page) => page.getByTestId(`quick-${k}`).click()])),
@@ -117,6 +117,7 @@ const SCREENS = {
   'evening check-in (edit)': (page) => page.getByTestId('checkin-evening').click(),
   'measure with 3 photos (edit)': (page) => page.getByTestId('entry-measure').click(),
   settings: (page) => page.getByTestId('settings').click(),
+  'settings (date range)': async (page) => { await page.getByTestId('settings').click(); await page.getByTestId('export-scope-range').click(); },
   'delete-entry dialog': async (page) => { await page.getByTestId('entry-measure').click(); await page.getByTestId('delete').click(); },
   'error dialog': async (page) => {
     await page.getByTestId('quick-measure').click();

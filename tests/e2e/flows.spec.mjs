@@ -9,7 +9,7 @@ import { simulatedZip } from '../../tools/simulate.mjs';
 test('a full day of logging, then export', async ({ page }) => {
   await open(page);
   await expect(page.locator('h1')).toHaveText('Today');
-  await expect(page.locator('.sub')).toContainText('Day 1 of 14');
+  await expect(page.locator('.sub')).toHaveText('Mon, Nov 16');
 
   // Morning check-in (Monday, so waist is asked)
   await page.getByTestId('checkin-morning').click();
@@ -65,7 +65,7 @@ test('a full day of logging, then export', async ({ page }) => {
   // Export
   await page.getByTestId('settings').click();
   const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export').click()]);
-  expect(download.suggestedFilename()).toBe('turtle-log-2026-11-16.zip');
+  expect(download.suggestedFilename()).toBe('sys-health-2026-11-16-0901-new.zip');
   const bytes = await (await download.createReadStream()).toArray();
   const files = readZip(new Uint8Array(Buffer.concat(bytes)).buffer);
   expect(files.map((f) => f.name.split('/')[0])).toEqual(['README.txt', 'entries.json', 'photos']);
@@ -143,7 +143,6 @@ test('reopening the app the next morning jumps to the new day', async ({ page })
   await page.clock.setFixedTime(TUE_9AM);
   await showApp(page);
   await expect(page.locator('.sub')).toContainText('Tue, Nov 17');
-  await expect(page.locator('.sub')).toContainText('Day 2 of 14');
 });
 
 test('morning check-in prefills bed and wake times from the previous morning', async ({ page }) => {
@@ -159,12 +158,12 @@ test('morning check-in prefills bed and wake times from the previous morning', a
   await expect(field(page, 'weight').locator('input')).toHaveValue('');   // only times carry over
 });
 
-test('a simulated 14-day study imports through the UI and browses correctly', async ({ page }) => {
+test('two weeks of simulated data import through the UI and browses correctly', async ({ page }) => {
   const study = simulateStudy({ seed: 4 });
   const path = join(mkdtempSync(join(tmpdir(), 'tl-')), 'study.zip');
   writeFileSync(path, Buffer.from(await simulatedZip({ seed: 4 }).arrayBuffer()));
 
-  await open(page, { time: new Date('2026-11-29T20:00:00-06:00') });   // day 14 evening
+  await open(page, { time: new Date('2026-11-29T20:00:00-06:00') });   // the last simulated evening
   await page.getByTestId('settings').click();
   await page.getByTestId('import-input').setInputFiles(path);
   await dialogOk(page);
@@ -172,10 +171,10 @@ test('a simulated 14-day study imports through the UI and browses correctly', as
   await page.getByTestId('back').click();
 
   const timelineCount = (day) => study.entries.filter((e) => e.day === day && !['morning', 'evening'].includes(e.kind)).length;
-  await expect(page.locator('.sub')).toContainText('Day 14 of 14');
+  await expect(page.locator('.sub')).toHaveText('Sun, Nov 29');
   await expect(page.locator('.trow')).toHaveCount(timelineCount('2026-11-29'));
   for (let i = 0; i < 3; i++) await page.getByTestId('prev-day').click();
-  await expect(page.locator('.sub')).toContainText('Day 11 of 14');
+  await expect(page.locator('h1')).toHaveText('Thu, Nov 26');
   await expect(page.locator('.trow')).toHaveCount(timelineCount('2026-11-26'));
   await expect(page.getByTestId('checkin-morning')).toContainText('✓');
   await expect(page.getByTestId('checkin-evening')).toContainText('✓');

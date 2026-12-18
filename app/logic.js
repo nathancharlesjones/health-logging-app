@@ -3,8 +3,9 @@
 // by backup.js, by the simulator, and directly by the Node unit tests.
 
 // ---------- configuration ----------
+export const APP_NAME = '/sys/health';
+export const APP_ID = 'sys-health';     // database name, export marker and file-name prefix: keep stable
 export const DAY_START_HOUR = 4;        // a "day" runs 04:00 -> 04:00 local wall-clock time
-export const STUDY_DAYS = 14;
 export const WAIST_DAYS = [1, 3, 5];    // Mon, Wed, Fri (JS: 0 = Sunday)
 export const EXPORT_NAG_DAYS = 2;
 export const PHOTO_MAX_PX = 1280;
@@ -14,8 +15,8 @@ export const ACTIVITIES = ['climb', 'yoga', 'lift', 'run', 'walk', 'hike', 'spor
 export const KINDS = {
   morning:  { label: 'Morning',  icon: '☀️', checkin: true },
   evening:  { label: 'Evening',  icon: '🌙', checkin: true },
-  meal:     { label: 'Meal',     icon: '🍽️', cameraFirst: true },
-  drink:    { label: 'Drink',    icon: '🍺' },
+  meal:     { label: 'Meal',     icon: '🍽️' },
+  drink:    { label: 'Drink',    icon: '🥤' },
   activity: { label: 'Activity', icon: '🏃' },
   measure:  { label: 'Measure',  icon: '📏' },
   note:     { label: 'Note',     icon: '📝' },
@@ -101,13 +102,6 @@ export const fmtDay = (s) => parseDay(s).toLocaleDateString('en-US', { weekday: 
 export const fmtTime = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 export const isWaistDay = (day) => WAIST_DAYS.includes(parseDay(day).getDay());
 
-export function studyDayLabel(startDay, day) {
-  if (!startDay) return '';
-  const n = daysBetween(startDay, day) + 1;
-  if (n < 1) return '';
-  return n <= STUDY_DAYS ? `Day ${n} of ${STUDY_DAYS}` : `Day ${n} (past ${STUDY_DAYS})`;
-}
-
 // Default "when" for a new entry viewed on `day`.
 export function defaultTime(kind, day, now) {
   if (day === logicalDay(now)) return new Date(now.getTime());
@@ -186,13 +180,17 @@ export function validate({ kind, vals, photoIds = [], occurred, now, sameDayEntr
 
 export function buildEntry({ existing, kind, fields, photoIds, occurred, now }) {
   const nowIso = now.toISOString();
+  // Backups decide what changed by comparing updated_at, so an edit must always
+  // move it forward, even if the phone's clock hasn't ticked or was set back.
+  const prev = existing ? Date.parse(existing.updated_at) : NaN;
+  const updated = prev >= now.getTime() ? new Date(prev + 1).toISOString() : nowIso;
   return {
     id: existing?.id ?? newId(),
     kind,
     day: logicalDay(occurred),
     occurred_at: occurred.toISOString(),
     logged_at: existing?.logged_at ?? nowIso,
-    updated_at: nowIso,
+    updated_at: updated,
     fields,
     photos: [...photoIds],
   };
@@ -233,16 +231,53 @@ export function summary(e) {
   }
 }
 
+// ---------- what goes into a backup ----------
+// exported: [{ id, updated_at }] — the version of each entry last written to a backup.
+// deleted:  [{ id, deleted_at }] — entries deleted after they were backed up, not yet
+//           recorded in a later backup (so restoring a series of backups doesn't revive them).
+// scope: { type: 'new' } | { type: 'all' } | { type: 'range', from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' }
+export function selectForExport({ entries, exported = [], deleted = [], scope = { type: 'new' } }) {
+  if (scope.type === 'range') {
+    return { entries: entries.filter((e) => e.day >= scope.from && e.day <= scope.to), deleted: [] };
+  }
+  if (scope.type === 'all') return { entries: [...entries], deleted: [...deleted] };
+  const seen = new Map(exported.map((x) => [x.id, x.updated_at]));
+  return { entries: entries.filter((e) => seen.get(e.id) !== e.updated_at), deleted: [...deleted] };
+}
+
+export const pendingExportCount = (args) => {
+  const r = selectForExport({ ...args, scope: { type: 'new' } });
+  return r.entries.length + r.deleted.length;
+};
+
+const stamp = (d) => `${ymd(d)}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+export function exportFilename(scope, now) {
+  if (scope.type === 'range') return `${APP_ID}-${scope.from}-to-${scope.to}.zip`;
+  return `${APP_ID}-${stamp(now)}-${scope.type === 'all' ? 'all' : 'new'}.zip`;
+}
+
+// Name for the full-size copy of a camera photo saved to Downloads.
+export function photoFilename(now, type) {
+  const ext = (/^image\/([a-z0-9]+)/.exec(type || '')?.[1] || 'jpg').replace('jpeg', 'jpg');
+  return `${APP_ID}-photo-${ymd(now).replaceAll('-', '')}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`;
+}
+
 // ---------- export / import format ----------
 export const EXPORT_SCHEMA_VERSION = 1;
 
 export function exportReadme() {
   const fieldList = Object.entries(SCHEMA).map(([kind, fs]) =>
     `  ${kind.padEnd(9)} ${fs.map((f) => f.k + (f.unit ? ` (${f.unit})` : f.t === 'scale' ? ` (1-${f.n})` : '')).join(', ')}`).join('\n');
-  return `Turtle Log export
-=================
-entries.json   all entries (schema below)
+  return `${APP_NAME} export
+${'='.repeat(APP_NAME.length + 7)}
+entries.json   the entries in this backup (schema below), plus:
+                 scope    what was exported: "new" (only entries added or edited since the
+                          previous backup), "all", or a "range" of days (from/to, inclusive)
+                 deleted  [{ id, deleted_at }] entries deleted since an earlier backup held them
 photos/        photos, named <photo id>.<jpg|png> (referenced from entries[].photos)
+
+A "new" backup holds only changes: to rebuild everything, import the backups in order
+(an entry with the same id replaces the older copy).
 
 Entry fields
   id            unique id
@@ -266,12 +301,13 @@ Notes
 }
 
 // photos: [{ id, type, data: Uint8Array }]  ->  [{ name, data }] for makeZip
-export function buildExportFiles({ entries, photos, startDay, now, timezone }) {
+export function buildExportFiles({ entries, photos, deleted = [], scope = { type: 'all' }, now, timezone }) {
   const enc = new TextEncoder();
   const meta = {
-    app: 'turtle-log', schema: EXPORT_SCHEMA_VERSION, exported_at: now.toISOString(), timezone,
-    day_start_hour: DAY_START_HOUR, study_start_day: startDay ?? null,
+    app: APP_ID, schema: EXPORT_SCHEMA_VERSION, exported_at: now.toISOString(), timezone,
+    day_start_hour: DAY_START_HOUR, scope,
     entries: [...entries].sort(byTime),
+    deleted,
   };
   return [
     { name: 'README.txt', data: enc.encode(exportReadme()) },
@@ -280,14 +316,14 @@ export function buildExportFiles({ entries, photos, startDay, now, timezone }) {
   ];
 }
 
-// [{ name, data }] -> { meta, entries, photos }. Throws a readable Error for anything
-// that isn't a valid Turtle Log export, before anything is written.
+// [{ name, data }] -> { meta, entries, photos, deleted }. Throws a readable Error for
+// anything that isn't a valid export, before anything is written.
 export function parseExportFiles(files) {
   const json = files.find((f) => f.name === 'entries.json');
-  if (!json) throw new Error('This zip has no entries.json — is it a Turtle Log export?');
+  if (!json) throw new Error(`This zip has no entries.json — is it a ${APP_NAME} export?`);
   let meta;
   try { meta = JSON.parse(new TextDecoder().decode(json.data)); } catch { throw new Error('entries.json is not valid JSON'); }
-  if (meta.app !== 'turtle-log') throw new Error('This zip is not a Turtle Log export');
+  if (meta.app !== APP_ID) throw new Error(`This zip is not a ${APP_NAME} export`);
   if (meta.schema > EXPORT_SCHEMA_VERSION) throw new Error('This export is from a newer version of the app');
   if (!Array.isArray(meta.entries)) throw new Error('entries.json has no entries list');
   meta.entries.forEach((e, i) => {
@@ -295,6 +331,10 @@ export function parseExportFiles(files) {
       && typeof e.fields === 'object' && Array.isArray(e.photos);
     if (!ok) throw new Error(`Entry ${i + 1} in entries.json is malformed`);
   });
+  const deleted = meta.deleted ?? [];
+  if (!Array.isArray(deleted) || !deleted.every((d) => d && typeof d.id === 'string')) {
+    throw new Error('entries.json has a malformed deleted list');
+  }
   const photos = files.filter((f) => f.name.startsWith('photos/') && f.name.length > 'photos/'.length).map((f) => ({
     id: f.name.slice('photos/'.length).replace(/\.[^.]+$/, ''),
     type: f.name.endsWith('.png') ? 'image/png' : 'image/jpeg',
@@ -303,5 +343,5 @@ export function parseExportFiles(files) {
   const have = new Set(photos.map((p) => p.id));
   const missing = meta.entries.flatMap((e) => e.photos).filter((id) => !have.has(id));
   if (missing.length) throw new Error(`${missing.length} photo(s) referenced by entries are missing from the zip`);
-  return { meta, entries: meta.entries, photos };
+  return { meta, entries: meta.entries, photos, deleted };
 }

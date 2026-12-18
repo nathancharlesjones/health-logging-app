@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   logicalDay, ymd, parseDay, addDays, daysBetween, toLocalInput, isWaistDay, defaultTime,
-  studyDayLabel, exportAgeDays, DAY_START_HOUR,
+  exportAgeDays, DAY_START_HOUR,
 } from '../../app/logic.js';
 
 const local = (y, m, d, hh = 0, mm = 0) => new Date(y, m - 1, d, hh, mm);
@@ -83,14 +83,6 @@ test('defaultTime: now for today, sensible clock times for past days', () => {
   // 01:00 is still "yesterday", so a new entry viewed on yesterday defaults to now
   const lateNight = local(2026, 11, 17, 1, 0);
   assert.equal(defaultTime('meal', '2026-11-16', lateNight).getTime(), lateNight.getTime());
-});
-
-test('studyDayLabel', () => {
-  assert.equal(studyDayLabel('2026-11-16', '2026-11-16'), 'Day 1 of 14');
-  assert.equal(studyDayLabel('2026-11-16', '2026-11-29'), 'Day 14 of 14');
-  assert.equal(studyDayLabel('2026-11-16', '2026-11-30'), 'Day 15 (past 14)');
-  assert.equal(studyDayLabel('2026-11-16', '2026-11-15'), '');
-  assert.equal(studyDayLabel(null, '2026-11-15'), '');
 });
 
 test('exportAgeDays', () => {

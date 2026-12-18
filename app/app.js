@@ -1,8 +1,8 @@
-// app.js — Turtle Log UI. All decisions about data live in logic.js; this file
+// app.js — /sys/health UI. All decisions about data live in logic.js; this file
 // only renders, collects input, and routes. No frameworks, no network calls.
 import * as db from './db.js';
 import * as L from './logic.js';
-import { exportBackup, importBackup } from './backup.js';
+import { exportBackup, importBackup, pendingExport } from './backup.js';
 
 const now = () => new Date();
 
@@ -12,8 +12,6 @@ const ls = {
   set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } },
 };
 const settings = {
-  get startDay() { return ls.get('startDay'); },
-  set startDay(v) { ls.set('startDay', v); },
   get lastExport() { return ls.get('lastExport'); },
   set lastExport(v) { ls.set('lastExport', v); },
 };
@@ -33,6 +31,17 @@ function h(tag, attrs = {}, ...kids) {
     el.append(kid.nodeType ? kid : String(kid));
   }
   return el;
+}
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// Saves a blob to the phone's Downloads folder.
+function download(blob, name) {
+  const a = h('a', { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
 }
 
 function toast(msg) {
@@ -148,13 +157,12 @@ async function renderHome(root) {
   const morning = entries.find((e) => e.kind === 'morning');
   const evening = entries.find((e) => e.kind === 'evening');
   const timeline = entries.filter((e) => !L.KINDS[e.kind].checkin);
-  if (!settings.startDay) settings.startDay = today;
 
   root.append(h('header', { class: 'dayhead' },
     h('button', { class: 'nav', 'aria-label': 'Previous day', 'data-testid': 'prev-day', onclick: () => setDay(L.addDays(day, -1)) }, '‹'),
     h('button', { class: 'daytitle', 'data-testid': 'day-title', onclick: () => setDay(today) },
       h('h1', {}, isToday ? 'Today' : L.fmtDay(day)),
-      h('div', { class: 'sub' }, [isToday ? L.fmtDay(day) : 'tap for today', L.studyDayLabel(settings.startDay, day)].filter(Boolean).join(' · '))),
+      h('div', { class: 'sub' }, isToday ? L.fmtDay(day) : 'tap for today')),
     h('button', { class: 'nav', 'aria-label': 'Next day', 'data-testid': 'next-day', disabled: isToday, onclick: () => setDay(L.addDays(day, 1)) }, '›'),
   ));
 
@@ -172,12 +180,12 @@ async function renderHome(root) {
         h('button', { class: 'btn small', 'data-testid': 'draft-resume', onclick: () => go('form', { kind: d.kind, id: d.id, day: d.day }) }, 'Resume'))));
   }
 
-  const { entries: total } = await db.counts();
+  const pending = (await pendingExport()).entries.length;
   const age = L.exportAgeDays(settings.lastExport, now());
-  if (total > 0 && (age === null || age > L.EXPORT_NAG_DAYS)) {
+  if (pending > 0 && (age === null || age > L.EXPORT_NAG_DAYS)) {
     root.append(h('div', { class: 'banner', 'data-testid': 'backup-banner' },
-      h('span', {}, age === null ? 'Not backed up yet' : `Last backup ${age} days ago`),
-      h('button', { class: 'btn small', onclick: () => doExport().then(() => show(current.st)) }, 'Export now')));
+      h('span', {}, `${plural(pending, 'entry', 'entries')} not backed up`, age === null ? '' : ` · last backup ${age} days ago`),
+      h('button', { class: 'btn small', onclick: () => doExport({ type: 'new' }).then(() => show(current.st)) }, 'Export now')));
   }
 
   const card = (kind, entry, hint) => h('button', {
@@ -294,7 +302,6 @@ async function renderForm(root, st) {
   window.addEventListener('pagehide', persistDraft);
 
   // --- field widgets ---
-  let cameraInput = null;
   function photosField() {
     const grid = h('div', { class: 'photos' });
     let drawSeq = 0;
@@ -318,6 +325,12 @@ async function renderForm(root, st) {
       const input = h('input', {
         type: 'file', accept: 'image/*', hidden: true, multiple: !useCamera, 'data-testid': useCamera ? 'camera-input' : 'gallery-input',
         onchange: async (e) => {
+          if (useCamera) {
+            // A photo taken here exists nowhere else: keep the full-size original in Downloads too.
+            for (const file of e.target.files) {
+              try { download(file, L.photoFilename(now(), file.type)); } catch { /* the entry still gets the photo */ }
+            }
+          }
           for (const file of e.target.files) {
             const pid = L.newId();
             pending.set(pid, await downscale(file));
@@ -328,7 +341,7 @@ async function renderForm(root, st) {
           changed();
         },
       });
-      if (useCamera) { input.setAttribute('capture', 'environment'); cameraInput = input; }
+      if (useCamera) input.setAttribute('capture', 'environment');
       return h('label', { class: 'btn' }, useCamera ? '📷 Camera' : '🖼 Gallery', input);
     };
     draw();
@@ -479,12 +492,6 @@ async function renderForm(root, st) {
     h('button', { class: 'btn ghost', 'data-testid': 'cancel', onclick: cancel }, 'Cancel'),
     saveBtn));
 
-  // Meals: try to open the camera straight away (allowed while the tap that
-  // opened this form still counts as a user gesture).
-  if (!existing && !draft && K.cameraFirst && cameraInput) {
-    root.addEventListener('shown', () => { try { cameraInput.click(); } catch { /* ignore */ } });
-  }
-
   return {
     async leave() {
       document.removeEventListener('visibilitychange', onHide);
@@ -498,44 +505,96 @@ async function renderForm(root, st) {
 }
 
 // ---------- SETTINGS / EXPORT ----------
-async function doExport() {
-  const { blob, entries, photos } = await exportBackup({ startDay: settings.startDay, now: now() });
-  const a = h('a', { href: URL.createObjectURL(blob), download: `turtle-log-${L.ymd(now())}.zip` });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+// Returns false if there was nothing to export (no file is written).
+async function doExport(scope) {
+  const r = await exportBackup({ scope, now: now() });
+  if (!r.blob) {
+    toast(scope.type === 'range' ? 'Nothing logged in those days' : 'Nothing new to export');
+    return false;
+  }
+  download(r.blob, L.exportFilename(scope, now()));
   settings.lastExport = now().toISOString();
-  toast(`Exported ${entries} entries, ${photos} photos`);
+  toast(`Exported ${plural(r.entries, 'entry', 'entries')}, ${plural(r.photos, 'photo')}`
+    + (r.deleted ? `, ${plural(r.deleted, 'deletion')}` : ''));
+  return true;
 }
+
+// The export choice survives re-rendering Settings (e.g. after an export).
+const exportChoice = { type: 'new', from: null, to: null };
 
 async function renderSettings(root) {
   const { entries, photos } = await db.counts();
+  const pending = await pendingExport();
   const persisted = await navigator.storage?.persisted?.();
   const est = await navigator.storage?.estimate?.();
   const mb = est ? (est.usage / 1e6).toFixed(1) : '?';
   const last = settings.lastExport;
+  const today = L.logicalDay(now());
+  exportChoice.to ??= today;
+  exportChoice.from ??= L.addDays(today, -6);
 
   root.append(h('header', { class: 'formhead' },
     h('button', { class: 'nav', 'aria-label': 'Back', 'data-testid': 'back', onclick: () => history.back() }, '‹'),
     h('h1', {}, '⚙ Settings')));
 
-  const start = h('input', { type: 'date', 'aria-label': 'Study start day', 'data-testid': 'start-day',
-    value: settings.startDay || L.logicalDay(now()), onchange: (e) => {
-      if (e.target.value) { settings.startDay = e.target.value; toast('Start day saved'); }
-    } });
+  const fromInput = h('input', { type: 'date', 'aria-label': 'From day', 'data-testid': 'export-from', value: exportChoice.from,
+    onchange: (e) => { exportChoice.from = e.target.value || null; } });
+  const toInput = h('input', { type: 'date', 'aria-label': 'To day', 'data-testid': 'export-to', value: exportChoice.to,
+    onchange: (e) => { exportChoice.to = e.target.value || null; } });
+  const range = h('div', { class: 'row range', hidden: exportChoice.type !== 'range' },
+    h('label', { class: 'datefield' }, h('span', {}, 'From'), fromInput),
+    h('label', { class: 'datefield' }, h('span', {}, 'To'), toInput));
+  const scopeHelp = h('p', { class: 'note' });
+  const scopes = [['new', 'New'], ['range', 'Date range'], ['all', 'Everything']];
+  const help = {
+    new: 'Only entries added or changed since your last export.',
+    range: 'Every entry logged on these days (4 am to 4 am), exported before or not.',
+    all: 'All of your data, in one file.',
+  };
+  const scopeBtns = scopes.map(([type, label]) => h('button', { type: 'button', class: 'pill', 'data-testid': `export-scope-${type}`,
+    onclick: () => { exportChoice.type = type; paintScope(); } }, label));
+  const paintScope = () => {
+    scopeBtns.forEach((b, i) => { b.classList.toggle('on', scopes[i][0] === exportChoice.type); b.setAttribute('aria-pressed', scopes[i][0] === exportChoice.type); });
+    range.hidden = exportChoice.type !== 'range';
+    scopeHelp.textContent = help[exportChoice.type];
+  };
+  paintScope();
+
+  async function onExport() {
+    if (exportChoice.type === 'range') {
+      // Read the inputs directly: typed values may not have fired 'change' yet.
+      exportChoice.from = fromInput.value || null;
+      exportChoice.to = toInput.value || null;
+      if (!exportChoice.from || !exportChoice.to) {
+        await dialog({ title: 'Pick both dates', message: 'Choose the first and last day to export.', ok: 'OK', cancel: null });
+        return;
+      }
+      if (exportChoice.from > exportChoice.to) {
+        await dialog({ title: 'Check the dates', message: 'The start date is after the end date.', ok: 'OK', cancel: null });
+        return;
+      }
+    }
+    const scope = exportChoice.type === 'range'
+      ? { type: 'range', from: exportChoice.from, to: exportChoice.to } : { type: exportChoice.type };
+    if (await doExport(scope)) show(current.st);
+  }
+
+  const nPending = pending.entries.length;
+  const nDeleted = pending.deleted.length;
+  const pendingText = nPending || nDeleted
+    ? [nPending ? plural(nPending, 'entry', 'entries') : '', nDeleted ? plural(nDeleted, 'deletion') : ''].filter(Boolean).join(' and ') + ' not exported yet.'
+    : 'Everything is exported.';
 
   const importInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, 'data-testid': 'import-input',
     onchange: async (e) => {
       const file = e.target.files[0];
       e.target.value = '';
       if (!file) return;
-      if (!(await dialog({ title: 'Import this backup?', message: 'Entries already on this phone with the same id will be replaced by the backup’s version. Other entries are kept.',
+      if (!(await dialog({ title: 'Import this backup?', message: 'Entries already on this phone with the same id will be replaced by the backup’s version, and entries the backup records as deleted are removed. Other entries are kept.',
         ok: 'Import', cancel: 'Cancel' }))) return;
       try {
         const meta = await importBackup(await file.arrayBuffer());
-        if (meta.study_start_day) settings.startDay = meta.study_start_day;
-        toast(`Imported ${meta.entries.length} entries`);
+        toast(`Imported ${plural(meta.entries.length, 'entry', 'entries')}`);
         show(current.st);
       } catch (err) {
         await dialog({ title: 'Import failed', message: `${err.message}. Nothing was changed.`, ok: 'OK', cancel: null });
@@ -543,13 +602,15 @@ async function renderSettings(root) {
     } });
 
   root.append(h('div', { class: 'form' },
-    h('div', { class: 'field' }, h('div', { class: 'flabel' }, `Study start day (day 1 of ${L.STUDY_DAYS})`), start),
-
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Backup / export'),
-      h('p', { class: 'note', 'data-testid': 'counts' }, `${entries} entries, ${photos} photos, ~${mb} MB. `,
+      h('p', { class: 'note', 'data-testid': 'counts' }, `${plural(entries, 'entry', 'entries')}, ${plural(photos, 'photo')}, ~${mb} MB. `,
         last ? `Last export ${new Date(last).toLocaleString('en-US')}.` : 'Never exported.'),
+      h('p', { class: 'note', 'data-testid': 'pending' }, pendingText),
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'What to export' }, scopeBtns),
+      scopeHelp,
+      range,
       h('div', { class: 'row' },
-        h('button', { class: 'btn primary', 'data-testid': 'export', onclick: () => doExport().then(() => show(current.st)) }, '⬇ Export zip'),
+        h('button', { class: 'btn primary', 'data-testid': 'export', onclick: onExport }, '⬇ Export zip'),
         h('label', { class: 'btn', 'data-testid': 'import' }, '⬆ Import zip', importInput))),
 
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Storage'),
@@ -573,7 +634,7 @@ async function renderSettings(root) {
         show(current.st);
       } }, 'Delete all data')),
 
-    h('p', { class: 'note' }, 'Turtle Log makes no network requests. Data lives only on this phone until you export it.'),
+    h('p', { class: 'note' }, `${L.APP_NAME} makes no network requests. Data lives only on this phone until you export it.`),
   ));
 }
 

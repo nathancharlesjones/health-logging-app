@@ -1,4 +1,4 @@
-/* Turtle Log — LightTurtles colors: emerald #046307 on alabaster, Plex Mono headings / Plex Serif body */
+/* /sys/health — LightTurtles colors: emerald #046307 on alabaster, Plex Mono headings / Plex Serif body */
 @font-face { font-family: 'IBM Plex Mono'; font-weight: 400; font-display: swap; src: url(fonts/ibm-plex-mono-latin-400-normal.woff2) format('woff2'); }
 @font-face { font-family: 'IBM Plex Mono'; font-weight: 600; font-display: swap; src: url(fonts/ibm-plex-mono-latin-600-normal.woff2) format('woff2'); }
 @font-face { font-family: 'IBM Plex Serif'; font-weight: 400; font-display: swap; src: url(fonts/ibm-plex-serif-latin-400-normal.woff2) format('woff2'); }
@@ -134,6 +134,8 @@ input:focus, textarea:focus { outline: 2px solid var(--green); border-color: tra
 }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .row > * { flex: 1; }
+.row[hidden] { display: none; }
+.datefield { display: flex; flex-direction: column; gap: 4px; min-width: 9.5rem; font-size: .82rem; color: var(--muted); }
 
 /* buttons */
 .btn {

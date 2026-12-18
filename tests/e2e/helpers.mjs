@@ -16,7 +16,7 @@ export const test = base.extend({
 });
 
 // Fixed, known times (America/Chicago, set in playwright.config).
-export const MON_9AM = new Date('2026-11-16T09:00:00-06:00');   // study day 1, a waist day
+export const MON_9AM = new Date('2026-11-16T09:00:00-06:00');   // a waist day
 export const TUE_9AM = new Date('2026-11-17T09:00:00-06:00');
 export const STUDY_START = '2026-11-16';
 
@@ -43,12 +43,11 @@ export async function goHome(page) {
 // has its own test).
 export async function seedStudy(page, { seed = 1, days = 14, startDay = STUDY_START } = {}) {
   const buf = Buffer.from(await simulatedZip({ seed, days, startDay }).arrayBuffer());
-  await page.evaluate(async ({ b64, startDay }) => {
+  await page.evaluate(async ({ b64 }) => {
     const { importBackup } = await import('/backup.js');
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     await importBackup(bytes.buffer);
-    localStorage.setItem('startDay', startDay);
-  }, { b64: buf.toString('base64'), startDay });
+  }, { b64: buf.toString('base64') });
   await page.reload();
   await goHome(page);
   return simulateStudy({ seed, days, startDay });

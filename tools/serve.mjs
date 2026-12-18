@@ -23,4 +23,4 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end('not found');
   }
-}).listen(PORT, () => console.log(`Turtle Log on http://localhost:${PORT}`));
+}).listen(PORT, () => console.log(`/sys/health on http://localhost:${PORT}`));

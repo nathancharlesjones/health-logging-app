@@ -1,7 +1,7 @@
 {
-  "name": "Turtle Log",
-  "short_name": "Turtle Log",
-  "description": "Two-week health & habits log: sleep, food, activity, stress, measurements.",
+  "name": "/sys/health",
+  "short_name": "/sys/health",
+  "description": "Health & habits log: sleep, food, drinks, activity, stress, measurements.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

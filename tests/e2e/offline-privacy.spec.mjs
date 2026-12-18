@@ -41,7 +41,7 @@ test('every request goes to the app’s own origin (no trackers, CDNs or APIs)',
   const path = await download.path();
   await page.getByTestId('import-input').setInputFiles(path);
   await dialogOk(page);
-  await expect(page.getByTestId('counts')).toContainText('1 entries');
+  await expect(page.getByTestId('counts')).toContainText('1 entry, 1 photo');
 
   const foreign = requests.filter((u) => !u.startsWith(baseURL) && !u.startsWith('blob:') && !u.startsWith('data:'));
   expect(foreign).toEqual([]);

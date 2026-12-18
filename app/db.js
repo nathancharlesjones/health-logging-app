@@ -2,10 +2,17 @@
 //   entries: { id, kind, day, occurred_at, logged_at, updated_at, fields, photos[] }
 //   photos:  { id, blob, type, created_at }
 //   drafts:  { key, kind, id, day, vals, when, photoIds, pending[{id, blob}], removed[], saved_at }
+//   exported: { id, updated_at }  the version of each entry last written to a backup
+//   deleted:  { id, deleted_at }  backed-up entries deleted since, not yet in a later backup
 // Nothing here touches the network.
+//
+// Changing the schema: bump DB_VERSION and add an `if (ev.oldVersion < N)` step
+// below. Never rename DB_NAME or drop a step, or existing data stops loading.
+import { APP_ID } from './logic.js';
 
-const DB_NAME = 'turtle-log';
-const DB_VERSION = 2;
+const DB_NAME = APP_ID;
+const DB_VERSION = 1;
+const STORES = ['entries', 'photos', 'drafts', 'exported', 'deleted'];
 let dbPromise = null;
 
 function open() {
@@ -17,8 +24,10 @@ function open() {
         if (ev.oldVersion < 1) {
           db.createObjectStore('entries', { keyPath: 'id' }).createIndex('day', 'day');
           db.createObjectStore('photos', { keyPath: 'id' });
+          db.createObjectStore('drafts', { keyPath: 'key' });
+          db.createObjectStore('exported', { keyPath: 'id' });
+          db.createObjectStore('deleted', { keyPath: 'id' });
         }
-        if (ev.oldVersion < 2) db.createObjectStore('drafts', { keyPath: 'key' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -64,10 +73,17 @@ export const saveEntry = (entry, { newPhotos = [], removedPhotoIds = [] } = {}) 
     for (const id of removedPhotoIds) tx.objectStore('photos').delete(id);
   });
 
-export const deleteEntry = (entry) =>
-  write(['entries', 'photos'], (tx) => {
+// If the entry is in a backup, remember the deletion so the next backup records it.
+export const deleteEntry = (entry, { now = new Date() } = {}) =>
+  write(['entries', 'photos', 'exported', 'deleted'], (tx) => {
     tx.objectStore('entries').delete(entry.id);
     for (const pid of entry.photos || []) tx.objectStore('photos').delete(pid);
+    const exported = tx.objectStore('exported');
+    exported.get(entry.id).onsuccess = (ev) => {
+      if (!ev.target.result) return;
+      exported.delete(entry.id);
+      tx.objectStore('deleted').put({ id: entry.id, deleted_at: now.toISOString() });
+    };
   });
 
 // ---- photos ----
@@ -80,6 +96,18 @@ export const allDrafts = () => read('drafts', (s) => s.getAll());
 export const putDraft = (draft) => write(['drafts'], (tx) => tx.objectStore('drafts').put(draft));
 export const deleteDraft = (key) => write(['drafts'], (tx) => tx.objectStore('drafts').delete(key));
 
+// ---- backup bookkeeping ----
+export const allExported = () => read('exported', (s) => s.getAll());
+export const allDeleted = () => read('deleted', (s) => s.getAll());
+
+// After a backup is written: its entries are now backed up at this version, and
+// the deletions it records no longer need recording.
+export const markExported = (entries, deletedIds = []) =>
+  write(['exported', 'deleted'], (tx) => {
+    for (const e of entries) tx.objectStore('exported').put({ id: e.id, updated_at: e.updated_at });
+    for (const id of deletedIds) tx.objectStore('deleted').delete(id);
+  });
+
 // ---- bulk ----
 export async function counts() {
   const db = await open();
@@ -91,14 +119,32 @@ export async function counts() {
   return { entries, photos };
 }
 
-// Atomic import: photos and entries land together or not at all.
-export const importAll = (entries, photos) =>
-  write(['entries', 'photos'], (tx) => {
-    for (const p of photos) tx.objectStore('photos').put(p);
-    for (const e of entries) tx.objectStore('entries').put(e);
+// Atomic import: deletions, photos and entries land together or not at all.
+// Imported entries came from a backup, so they count as exported.
+export const importAll = (entries, photos, deleted = []) =>
+  write(['entries', 'photos', 'exported'], (tx) => {
+    const store = tx.objectStore('entries');
+    for (const { id } of deleted) {
+      store.get(id).onsuccess = (ev) => {
+        const old = ev.target.result;
+        if (!old) return;
+        store.delete(id);
+        tx.objectStore('exported').delete(id);
+        for (const pid of old.photos || []) tx.objectStore('photos').delete(pid);
+      };
+    }
+    // Queued after the deletions' reads, so a deleted id that the same backup
+    // also contains ends up present.
+    store.count().onsuccess = () => {
+      for (const p of photos) tx.objectStore('photos').put(p);
+      for (const e of entries) {
+        store.put(e);
+        tx.objectStore('exported').put({ id: e.id, updated_at: e.updated_at });
+      }
+    };
   });
 
 export const clearAll = () =>
-  write(['entries', 'photos', 'drafts'], (tx) => {
-    for (const s of ['entries', 'photos', 'drafts']) tx.objectStore(s).clear();
+  write(STORES, (tx) => {
+    for (const s of STORES) tx.objectStore(s).clear();
   });

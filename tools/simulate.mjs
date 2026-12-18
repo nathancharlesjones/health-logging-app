@@ -1,10 +1,9 @@
-// simulate.mjs — generates a realistic, deterministic N-day study so the app
-// can be exercised (and the end-of-study analysis rehearsed) without two weeks
-// of real logging.
+// simulate.mjs — generates a realistic, deterministic N days of logging so the
+// app (and an analysis of its exports) can be exercised without real data.
 //
 //   node tools/simulate.mjs out.zip [--start 2026-11-16] [--days 14] [--seed 1]
 //
-// The output is a normal Turtle Log export: import it from Settings.
+// The output is a normal /sys/health export: import it from Settings.
 // Built-in patterns, so an analysis has something real to find:
 //   - workouts get skipped more after poor sleep or on high-stress days
 //   - beer is likelier on Fri/Sat; some evenings end with a late snack after midnight
@@ -13,9 +12,11 @@ import { deflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { crc32, makeZip } from '../app/zip.js';
-import { addDays, parseDay, isWaistDay, logicalDay, buildExportFiles, STUDY_DAYS } from '../app/logic.js';
+import { addDays, parseDay, isWaistDay, logicalDay, buildExportFiles } from '../app/logic.js';
 
-// Small seeded PRNG (mulberry32) so the same seed always gives the same study.
+const DEFAULT_DAYS = 14;
+
+// Small seeded PRNG (mulberry32) so the same seed always gives the same data.
 function rng(seed) {
   let a = seed >>> 0;
   const next = () => {
@@ -62,7 +63,7 @@ const MEALS = {
 const BARRIERS = ['kids had practice so ran out of time', 'too tired after bad sleep', 'work ran late',
   'shoulder felt sore', 'rained, skipped the run', 'just didn’t feel like it'];
 
-export function simulateStudy({ startDay = '2026-11-16', days = STUDY_DAYS, seed = 1 } = {}) {
+export function simulateStudy({ startDay = '2026-11-16', days = DEFAULT_DAYS, seed = 1 } = {}) {
   const r = rng(seed);
   let idn = 0;
   const id = (p) => `sim-${seed}-${p}-${String(++idn).padStart(4, '0')}`;
@@ -135,15 +136,15 @@ export function simulateStudy({ startDay = '2026-11-16', days = STUDY_DAYS, seed
 export function simulatedZip(opts = {}) {
   const { entries, photos } = simulateStudy(opts);
   const now = new Date();
-  return makeZip(buildExportFiles({ entries, photos, startDay: opts.startDay ?? '2026-11-16', now, timezone: 'America/Chicago' }), now);
+  return makeZip(buildExportFiles({ entries, photos, scope: { type: 'all' }, now, timezone: 'America/Chicago' }), now);
 }
 
 // CLI
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
-  const out = args.find((a) => a.endsWith('.zip')) || 'simulated-study.zip';
-  const opts = { startDay: opt('start', '2026-11-16'), days: Number(opt('days', STUDY_DAYS)), seed: Number(opt('seed', 1)) };
+  const out = args.find((a) => a.endsWith('.zip')) || 'simulated-log.zip';
+  const opts = { startDay: opt('start', '2026-11-16'), days: Number(opt('days', DEFAULT_DAYS)), seed: Number(opt('seed', 1)) };
   const blob = simulatedZip(opts);
   writeFileSync(out, Buffer.from(await blob.arrayBuffer()));
   const { entries, photos } = simulateStudy(opts);
