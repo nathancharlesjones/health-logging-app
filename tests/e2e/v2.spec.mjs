@@ -209,16 +209,4 @@ test.describe('incremental backups', () => {
     });
     expect(left).toEqual({ exported: 0, deleted: 0 });
   });
-
-  test('the home-screen reminder counts what is not backed up, and goes away after exporting', async ({ page }) => {
-    await open(page, { time: MON_9AM });
-    await expect(page.getByTestId('backup-banner')).toHaveCount(0);   // nothing logged yet
-    await addNote(page, 'a');
-    await addNote(page, 'b');
-    await expect(page.getByTestId('backup-banner')).toContainText('2 entries not backed up');
-    const [download] = await Promise.all([page.waitForEvent('download'),
-      page.getByTestId('backup-banner').getByRole('button', { name: 'Export now' }).click()]);
-    expect(download.suggestedFilename()).toMatch(/-new\.zip$/);
-    await expect(page.getByTestId('backup-banner')).toHaveCount(0);
-  });
 });

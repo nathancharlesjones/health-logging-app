@@ -61,6 +61,8 @@ node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
   - export/import round-trip and rejection of bad backups
   - what each backup holds: new since the last export (edits included), a date range, or everything
   - backups from earlier versions still import (frozen fixtures in `tests/fixtures/`)
+  - every export is read back and compared with the phone's data before it counts as backed up
+  - checking backups: the newest copy of each entry must match exactly, photos byte for byte; any order of zips
   - simulator determinism and realism
   - offline-cache completeness
 - **Integration** (real IndexedDB in Chrome):
@@ -68,10 +70,14 @@ node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
   - export → wipe → import restores the data byte for byte
   - importing twice is idempotent, and a bad backup changes nothing
   - importing a series of incremental backups in order rebuilds the data, deletions included
+  - upgrading from the v2.0 database keeps entries, photos, drafts and backup history
 - **End to end:**
   - a full day of logging, then export
   - Export writes only what's new; a second export with nothing new writes no file
   - date-range and "Everything" exports
+  - an export that fails its self-check says so, saves nothing and marks nothing as backed up
+  - Check backups reports missing, edited-since and damaged entries by day, and remembers what passed
+  - Delete all data names the days not in a checked backup (and can still go ahead)
   - camera photos are also saved, full size, to Downloads (gallery picks aren't)
   - opening a meal doesn't open the camera by itself
   - photo downscaling and EXIF rotation
@@ -117,4 +123,7 @@ Every browser test also fails if the page throws or logs a console error.
 - **Export** from Settings regularly. By default it saves only entries added or changed since the last
   export (plus deletions), so each zip is small and nothing is duplicated; choose **Date range** or
   **Everything** for more. To rebuild everything, import the zips in order. Each zip includes a README.txt
-  describing every field, ready to hand to an LLM for analysis.
+  describing every field, ready to hand to an LLM for analysis. A quiet line on the home screen counts
+  what isn't backed up yet.
+- **Before deleting data**, use Settings → **Check backups**: pick your saved zips and the app confirms
+  everything on the phone is in them (nothing is imported). Delete all data warns about anything that isn't.

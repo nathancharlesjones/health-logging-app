@@ -2,7 +2,7 @@
 // only renders, collects input, and routes. No frameworks, no network calls.
 import * as db from './db.js';
 import * as L from './logic.js';
-import { exportBackup, importBackup, pendingExport } from './backup.js';
+import { exportBackup, importBackup, pendingExport, checkBackups, unchecked } from './backup.js';
 
 const now = () => new Date();
 
@@ -181,12 +181,6 @@ async function renderHome(root) {
   }
 
   const pending = (await pendingExport()).entries.length;
-  const age = L.exportAgeDays(settings.lastExport, now());
-  if (pending > 0 && (age === null || age > L.EXPORT_NAG_DAYS)) {
-    root.append(h('div', { class: 'banner', 'data-testid': 'backup-banner' },
-      h('span', {}, `${plural(pending, 'entry', 'entries')} not backed up`, age === null ? '' : ` · last backup ${age} days ago`),
-      h('button', { class: 'btn small', onclick: () => doExport({ type: 'new' }).then(() => show(current.st)) }, 'Export now')));
-  }
 
   const card = (kind, entry, hint) => h('button', {
     class: `card checkin${entry ? ' done' : ''}`, 'data-testid': `checkin-${kind}`,
@@ -216,7 +210,10 @@ async function renderHome(root) {
         h('div', { class: 'ttext' }, L.summary(e)))));
   }
   root.append(h('h2', {}, 'Log'), list);
-  root.append(h('footer', {}, h('button', { class: 'btn ghost', 'data-testid': 'settings', onclick: () => go('settings') }, '⚙ Settings & export')));
+  // A quiet count of what isn't backed up yet: there when you look, never in the way.
+  root.append(h('footer', {}, h('button', { class: 'btn ghost', 'data-testid': 'settings', onclick: () => go('settings') }, '⚙ Settings & export'),
+    pending ? h('button', { class: 'reminder', 'data-testid': 'backup-reminder', onclick: () => go('settings') },
+      `${plural(pending, 'entry', 'entries')} not backed up`) : null));
 }
 
 // ---------- FORM ----------
@@ -507,7 +504,13 @@ async function renderForm(root, st) {
 // ---------- SETTINGS / EXPORT ----------
 // Returns false if there was nothing to export (no file is written).
 async function doExport(scope) {
-  const r = await exportBackup({ scope, now: now() });
+  let r;
+  try {
+    r = await exportBackup({ scope, now: now() });
+  } catch (err) {
+    await dialog({ title: 'Export failed', message: [`${err.message}.`, 'No file was saved and nothing was marked as backed up.'], ok: 'OK', cancel: null });
+    return false;
+  }
   if (!r.blob) {
     toast(scope.type === 'range' ? 'Nothing logged in those days' : 'Nothing new to export');
     return false;
@@ -525,6 +528,7 @@ const exportChoice = { type: 'new', from: null, to: null };
 async function renderSettings(root) {
   const { entries, photos } = await db.counts();
   const pending = await pendingExport();
+  const notChecked = await unchecked();
   const persisted = await navigator.storage?.persisted?.();
   const est = await navigator.storage?.estimate?.();
   const mb = est ? (est.usage / 1e6).toFixed(1) : '?';
@@ -585,6 +589,32 @@ async function renderSettings(root) {
     ? [nPending ? plural(nPending, 'entry', 'entries') : '', nDeleted ? plural(nDeleted, 'deletion') : ''].filter(Boolean).join(' and ') + ' not exported yet.'
     : 'Everything is exported.';
 
+  const checkInput = h('input', { type: 'file', accept: '.zip,application/zip', multiple: true, hidden: true, 'data-testid': 'check-input',
+    onchange: async (e) => {
+      const files = [...e.target.files];
+      e.target.value = '';
+      if (!files.length) return;
+      toast(`Checking ${plural(files.length, 'file')}…`);
+      const r = await checkBackups(files);
+      const lines = [];
+      if (!r.entries) lines.push('There are no entries on this phone to check.');
+      else if (!r.missing.length && !r.differ.length) {
+        lines.push(`All ${plural(r.entries, 'entry', 'entries')} and ${plural(r.photos, 'photo')} are in these backups.`);
+      } else {
+        const days = (es) => L.dayRanges(es.map((x) => x.day));
+        if (r.missing.length) lines.push(`${plural(r.missing.length, 'entry', 'entries')} ${r.missing.length === 1 ? 'is' : 'are'} not in these backups (${days(r.missing)}).`);
+        if (r.differ.length) lines.push(`${plural(r.differ.length, 'entry', 'entries')} ${r.differ.length === 1 ? 'differs' : 'differ'} from the backup copy (${days(r.differ)}): edited since, or a photo doesn't match.`);
+        if (r.covered.length) lines.push(`${plural(r.covered.length, 'entry', 'entries')} ${r.covered.length === 1 ? 'is' : 'are'} safely backed up.`);
+      }
+      for (const err of r.errors) lines.push(`${err.name}: ${err.message}`);
+      const ok = r.entries && !r.missing.length && !r.differ.length && !r.errors.length;
+      await dialog({ title: ok ? 'Backups check out' : 'Backups checked', message: lines, ok: 'OK', cancel: null });
+      show(current.st);
+    } });
+  const checkedText = notChecked.length
+    ? `${plural(notChecked.length, 'entry', 'entries')} ${notChecked.length === 1 ? 'is' : 'are'} not in a checked backup.`
+    : entries ? 'Every entry is in a checked backup.' : '';
+
   const importInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, 'data-testid': 'import-input',
     onchange: async (e) => {
       const file = e.target.files[0];
@@ -613,6 +643,11 @@ async function renderSettings(root) {
         h('button', { class: 'btn primary', 'data-testid': 'export', onclick: onExport }, '⬇ Export zip'),
         h('label', { class: 'btn', 'data-testid': 'import' }, '⬆ Import zip', importInput))),
 
+    h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Check backups'),
+      h('p', { class: 'note' }, 'Pick your saved export zips to confirm everything on this phone is in them, photos included. Nothing is imported.'),
+      checkedText ? h('p', { class: 'note', 'data-testid': 'checked' }, checkedText) : null,
+      h('label', { class: 'btn', 'data-testid': 'check' }, '✓ Check backups', checkInput)),
+
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Storage'),
       h('p', { class: 'note' }, persisted
         ? '✓ Chrome has agreed to keep this data. (Clearing site data for this app would still erase it — export regularly.)'
@@ -625,8 +660,14 @@ async function renderSettings(root) {
 
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Danger zone'),
       h('button', { class: 'btn danger', 'data-testid': 'delete-all', onclick: async () => {
-        if (!(await dialog({ title: 'Delete ALL data?', message: `${entries} entries and ${photos} photos will be erased from this phone.`,
-          ok: 'Continue', cancel: 'Cancel', danger: true }))) return;
+        const n = notChecked.length;
+        const message = [`${plural(entries, 'entry', 'entries')} and ${plural(photos, 'photo')} will be erased from this phone.`];
+        if (n) {
+          message.push(`${plural(n, 'entry', 'entries')} (${L.dayRanges(notChecked.map((x) => x.day))}) ${n === 1 ? "isn't" : "aren't"} in a checked backup and would be gone for good. Use Check backups first to confirm your zips have ${n === 1 ? 'it' : 'them'}.`);
+        } else if (entries) {
+          message.push('Every entry is in a checked backup.');
+        }
+        if (!(await dialog({ title: 'Delete ALL data?', message, ok: n ? 'Delete anyway' : 'Continue', cancel: 'Cancel', danger: true }))) return;
         if (!(await dialog({ title: 'Are you sure?', message: 'This cannot be undone. Export first if unsure.',
           ok: 'Delete everything', cancel: 'Cancel', danger: true, requireText: 'DELETE' }))) return;
         await db.clearAll();

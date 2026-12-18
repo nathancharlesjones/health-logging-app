@@ -4,6 +4,7 @@
 //   drafts:  { key, kind, id, day, vals, when, photoIds, pending[{id, blob}], removed[], saved_at }
 //   exported: { id, updated_at }  the version of each entry last written to a backup
 //   deleted:  { id, deleted_at }  backed-up entries deleted since, not yet in a later backup
+//   checked:  { id, updated_at }  entry versions confirmed in a backup zip the user showed the app
 // Nothing here touches the network.
 //
 // Changing the schema: bump DB_VERSION and add an `if (ev.oldVersion < N)` step
@@ -11,8 +12,8 @@
 import { APP_ID } from './logic.js';
 
 const DB_NAME = APP_ID;
-const DB_VERSION = 1;
-const STORES = ['entries', 'photos', 'drafts', 'exported', 'deleted'];
+const DB_VERSION = 2;
+const STORES = ['entries', 'photos', 'drafts', 'exported', 'deleted', 'checked'];
 let dbPromise = null;
 
 function open() {
@@ -28,6 +29,7 @@ function open() {
           db.createObjectStore('exported', { keyPath: 'id' });
           db.createObjectStore('deleted', { keyPath: 'id' });
         }
+        if (ev.oldVersion < 2) db.createObjectStore('checked', { keyPath: 'id' });   // v2.1
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -75,8 +77,9 @@ export const saveEntry = (entry, { newPhotos = [], removedPhotoIds = [] } = {}) 
 
 // If the entry is in a backup, remember the deletion so the next backup records it.
 export const deleteEntry = (entry, { now = new Date() } = {}) =>
-  write(['entries', 'photos', 'exported', 'deleted'], (tx) => {
+  write(['entries', 'photos', 'exported', 'deleted', 'checked'], (tx) => {
     tx.objectStore('entries').delete(entry.id);
+    tx.objectStore('checked').delete(entry.id);
     for (const pid of entry.photos || []) tx.objectStore('photos').delete(pid);
     const exported = tx.objectStore('exported');
     exported.get(entry.id).onsuccess = (ev) => {
@@ -108,6 +111,10 @@ export const markExported = (entries, deletedIds = []) =>
     for (const id of deletedIds) tx.objectStore('deleted').delete(id);
   });
 
+export const allChecked = () => read('checked', (s) => s.getAll());
+export const markChecked = (versions) =>
+  write(['checked'], (tx) => { for (const v of versions) tx.objectStore('checked').put(v); });
+
 // ---- bulk ----
 export async function counts() {
   const db = await open();
@@ -120,9 +127,10 @@ export async function counts() {
 }
 
 // Atomic import: deletions, photos and entries land together or not at all.
-// Imported entries came from a backup, so they count as exported.
+// Imported entries came from a backup the user holds, so they count as exported
+// and as checked (they are, byte for byte, what that zip contains).
 export const importAll = (entries, photos, deleted = []) =>
-  write(['entries', 'photos', 'exported'], (tx) => {
+  write(['entries', 'photos', 'exported', 'checked'], (tx) => {
     const store = tx.objectStore('entries');
     for (const { id } of deleted) {
       store.get(id).onsuccess = (ev) => {
@@ -130,6 +138,7 @@ export const importAll = (entries, photos, deleted = []) =>
         if (!old) return;
         store.delete(id);
         tx.objectStore('exported').delete(id);
+        tx.objectStore('checked').delete(id);
         for (const pid of old.photos || []) tx.objectStore('photos').delete(pid);
       };
     }
@@ -140,6 +149,7 @@ export const importAll = (entries, photos, deleted = []) =>
       for (const e of entries) {
         store.put(e);
         tx.objectStore('exported').put({ id: e.id, updated_at: e.updated_at });
+        tx.objectStore('checked').put({ id: e.id, updated_at: e.updated_at });
       }
     };
   });

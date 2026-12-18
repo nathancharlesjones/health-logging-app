@@ -96,3 +96,41 @@ test('a backup from v2 (Dec 2026) imports through the UI and applies its deletio
   const { entries } = await dump(page);
   expect(entries.find((e) => e.id === 'sim-9-gone')).toBeUndefined();
 });
+
+test('upgrading from the v2.0 database (Dec 2026) keeps entries, photos, drafts and backup history', async ({ page }) => {
+  // Build the database exactly as v2.0 shipped it, before the app ever loads.
+  await page.clock.setFixedTime(new Date('2026-11-16T09:00:00-06:00'));
+  await page.route('**/favicon.ico', (r) => r.fulfill({ status: 204 }));   // plain-text page has no icon link
+  await page.goto('/fonts/OFL-LICENSE.txt');
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('sys-health', 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      db.createObjectStore('entries', { keyPath: 'id' }).createIndex('day', 'day');
+      db.createObjectStore('photos', { keyPath: 'id' });
+      db.createObjectStore('drafts', { keyPath: 'key' });
+      db.createObjectStore('exported', { keyPath: 'id' });
+      db.createObjectStore('deleted', { keyPath: 'id' });
+    };
+    req.onsuccess = () => {
+      const tx = req.result.transaction(['entries', 'photos', 'drafts', 'exported'], 'readwrite');
+      const at = '2026-11-16T14:00:00.000Z';
+      tx.objectStore('entries').put({ id: 'old', kind: 'note', day: '2026-11-16', occurred_at: at, logged_at: at, updated_at: at,
+        fields: { text: 'from v2.0' }, photos: ['p1'] });
+      tx.objectStore('photos').put({ id: 'p1', blob: new Blob(['x'], { type: 'image/jpeg' }), type: 'image/jpeg', created_at: at });
+      tx.objectStore('exported').put({ id: 'old', updated_at: at });
+      tx.objectStore('drafts').put({ key: 'new:note', kind: 'note', id: null, day: '2026-11-16', vals: { text: 'half-written' },
+        when: '2026-11-16T09:00', photoIds: [], pending: [], removed: [], saved_at: at });
+      tx.oncomplete = () => { req.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }));
+  await page.goto('/');
+  await expect(page.getByTestId('entry-note')).toContainText('from v2.0');
+  await expect(page.getByTestId('draft-new:note')).toBeVisible();
+  await expect(page.getByTestId('backup-reminder')).toHaveCount(0);       // still known to be exported
+  const { photos } = await dump(page);
+  expect(photos.map((p) => p.id)).toEqual(['p1']);
+  await page.getByTestId('settings').click();
+  await expect(page.getByTestId('checked')).toContainText('1 entry is not in a checked backup');   // new store works
+});

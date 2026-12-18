@@ -7,7 +7,6 @@ export const APP_NAME = '/sys/health';
 export const APP_ID = 'sys-health';     // database name, export marker and file-name prefix: keep stable
 export const DAY_START_HOUR = 4;        // a "day" runs 04:00 -> 04:00 local wall-clock time
 export const WAIST_DAYS = [1, 3, 5];    // Mon, Wed, Fri (JS: 0 = Sunday)
-export const EXPORT_NAG_DAYS = 2;
 export const PHOTO_MAX_PX = 1280;
 export const FUTURE_SLACK_MIN = 10;     // entries more than this far in the future get a warning
 export const ACTIVITIES = ['climb', 'yoga', 'lift', 'run', 'walk', 'hike', 'sport', 'other'];
@@ -260,6 +259,79 @@ export function exportFilename(scope, now) {
 export function photoFilename(now, type) {
   const ext = (/^image\/([a-z0-9]+)/.exec(type || '')?.[1] || 'jpg').replace('jpeg', 'jpg');
   return `${APP_ID}-photo-${ymd(now).replaceAll('-', '')}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`;
+}
+
+// ---------- checking backups ----------
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// JSON with object keys sorted, so equal entries compare equal however they were built.
+export const stableJson = (v) => JSON.stringify(v, (_, x) =>
+  (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+
+const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+// Right after writing an export: does the zip, read back, hold exactly what was
+// meant to go in? Returns a list of problems (empty = good).
+export function compareExport(source, parsed) {
+  const problems = [];
+  const got = new Map(parsed.entries.map((e) => [e.id, e]));
+  const missing = source.entries.filter((e) => !got.has(e.id)).length;
+  const differ = source.entries.filter((e) => got.has(e.id) && stableJson(got.get(e.id)) !== stableJson(e)).length;
+  const gotPhotos = new Map(parsed.photos.map((p) => [p.id, p.data]));
+  const badPhotos = source.photos.filter((p) => !gotPhotos.has(p.id) || !sameBytes(gotPhotos.get(p.id), p.data)).length;
+  if (parsed.entries.length !== source.entries.length - missing) problems.push('unexpected extra entries');
+  if (missing) problems.push(`${count(missing, 'entry', 'entries')} missing`);
+  if (differ) problems.push(`${count(differ, 'entry', 'entries')} ${differ === 1 ? 'differs' : 'differ'}`);
+  if (badPhotos) problems.push(`${count(badPhotos, 'photo')} missing or damaged`);
+  return problems;
+}
+
+// Does a set of backups hold everything on the phone? For each entry, the copy
+// that counts is the one in the most recent backup that mentions it (as
+// importing the backups in order would leave it); it must match exactly, and so
+// must its photos (compared by hash).
+//   entries: phone entries; photoHashes: Map photo id -> hash of the phone's copy
+//   backups: [{ exported_at, entries, deleted, photoHashes: Map }]
+// -> { covered: [{ id, updated_at }], missing: [entry], differ: [entry] }
+export function backupCoverage({ entries, photoHashes, backups }) {
+  const latest = new Map();   // id -> { entry, hashes } | null (deleted)
+  for (const b of [...backups].sort((x, y) => String(x.exported_at).localeCompare(String(y.exported_at)))) {
+    for (const d of b.deleted || []) latest.set(d.id, null);
+    for (const e of b.entries) latest.set(e.id, { entry: e, hashes: b.photoHashes });
+  }
+  const covered = [];
+  const missing = [];
+  const differ = [];
+  for (const e of entries) {
+    if (!latest.has(e.id)) { missing.push(e); continue; }
+    const copy = latest.get(e.id);
+    const ok = copy && stableJson(copy.entry) === stableJson(e)
+      && e.photos.every((pid) => photoHashes.has(pid) && copy.hashes.get(pid) === photoHashes.get(pid));
+    if (ok) covered.push({ id: e.id, updated_at: e.updated_at });
+    else differ.push(e);
+  }
+  return { covered, missing, differ };
+}
+
+// checked: [{ id, updated_at }] — entry versions confirmed present in a backup the user showed the app.
+export function uncheckedEntries({ entries, checked }) {
+  const ok = new Map(checked.map((c) => [c.id, c.updated_at]));
+  return entries.filter((e) => ok.get(e.id) !== e.updated_at);
+}
+
+// ['2026-11-03', '2026-11-04', '2026-11-09'] -> 'Nov 3–4, Nov 9'
+export function dayRanges(days, max = 5) {
+  const sorted = [...new Set(days)].sort();
+  const runs = [];
+  for (const d of sorted) {
+    const last = runs[runs.length - 1];
+    if (last && addDays(last[1], 1) === d) last[1] = d;
+    else runs.push([d, d]);
+  }
+  const fmt = (d) => parseDay(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const span = ([a, b]) => (a === b ? fmt(a) : `${fmt(a)}–${a.slice(0, 7) === b.slice(0, 7) ? Number(b.slice(8)) : fmt(b)}`);
+  const shown = runs.slice(0, max).map(span).join(', ');
+  return runs.length > max ? `${shown} and ${runs.length - max} more` : shown;
 }
 
 // ---------- export / import format ----------
