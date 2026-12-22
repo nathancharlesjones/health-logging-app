@@ -118,6 +118,7 @@ async function show(st) {
   let ctl = {};
   if (st.view === 'form') ctl = (await renderForm(root, st)) || {};
   else if (st.view === 'settings') await renderSettings(root);
+  else if (st.view === 'habit') ctl = (await renderHabitForm(root, st)) || {};
   else await renderHome(root);
   if (seq !== renderSeq) { await ctl.leave?.(); return; }   // a newer navigation won
   current.ctl = ctl;
@@ -148,6 +149,26 @@ function setDay(day) {
   show({ view: 'home' });
 }
 
+// ---------- habits ----------
+const habitMap = (habits) => new Map(habits.map((x) => [x.id, x]));
+
+// One tap = one occurrence, logged on the day being viewed (now if that's today).
+async function logHabit(habit, day) {
+  const t = now();
+  const entry = L.buildEntry({ kind: 'habit', fields: { habit: habit.id }, photoIds: [], occurred: L.defaultTime('habit', day, t), now: t });
+  await db.saveEntry(entry);
+  toast(`Logged ${habit.short}`);
+  return entry;
+}
+
+// "2 entries and 1 habit change" — the parts of a backup still to do.
+const pendingParts = ({ entries, deleted = [], habits }) => [
+  entries.length ? plural(entries.length, 'entry', 'entries') : '',
+  deleted.length ? plural(deleted.length, 'deletion') : '',
+  habits.length ? plural(habits.length, 'habit change') : '',
+].filter(Boolean);
+const andJoin = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
 // ---------- HOME ----------
 async function renderHome(root) {
   const day = state.day;
@@ -157,6 +178,8 @@ async function renderHome(root) {
   const morning = entries.find((e) => e.kind === 'morning');
   const evening = entries.find((e) => e.kind === 'evening');
   const timeline = entries.filter((e) => !L.KINDS[e.kind].checkin);
+  const habits = await db.allHabits();
+  const habitsById = habitMap(habits);
 
   root.append(h('header', { class: 'dayhead' },
     h('button', { class: 'nav', 'aria-label': 'Previous day', 'data-testid': 'prev-day', onclick: () => setDay(L.addDays(day, -1)) }, '‹'),
@@ -180,7 +203,8 @@ async function renderHome(root) {
         h('button', { class: 'btn small', 'data-testid': 'draft-resume', onclick: () => go('form', { kind: d.kind, id: d.id, day: d.day }) }, 'Resume'))));
   }
 
-  const pending = (await pendingExport()).entries.length;
+  const pendingNow = await pendingExport();
+  const pending = pendingParts({ entries: pendingNow.entries, habits: pendingNow.habits });
 
   const card = (kind, entry, hint) => h('button', {
     class: `card checkin${entry ? ' done' : ''}`, 'data-testid': `checkin-${kind}`,
@@ -188,7 +212,7 @@ async function renderHome(root) {
   },
     h('div', { class: 'cardtop' }, h('span', { class: 'emoji' }, L.KINDS[kind].icon),
       h('span', { class: 'cardlabel' }, L.KINDS[kind].label), entry ? h('span', { class: 'check' }, '✓') : null),
-    h('div', { class: 'cardsub' }, entry ? L.summary(entry) : hint));
+    h('div', { class: 'cardsub' }, entry ? L.summary(entry, { habits: habitsById }) : hint));
 
   root.append(h('section', { class: 'checkins' },
     card('morning', morning, L.isWaistDay(day) ? 'Check in — waist day' : 'Check in'),
@@ -197,6 +221,19 @@ async function renderHome(root) {
   root.append(h('div', { class: 'quick-wrap' }, h('section', { class: 'quick' },
     L.QUICK.map((k) => h('button', { class: 'qbtn', 'data-testid': `quick-${k}`, onclick: () => go('form', { kind: k, day }) },
       h('span', { class: 'emoji' }, L.KINDS[k].icon), h('span', { class: 'qlabel' }, L.KINDS[k].label))))));
+
+  // Habits: each tap logs one more. Never disabled: there's always room for another.
+  const shown = L.activeHabits(habits, day, today);
+  if (shown.length) {
+    const counts = L.habitCounts(entries, day);
+    root.append(h('section', { class: 'habits', 'aria-label': 'Habits' }, shown.map((hb) => {
+      const n = counts.get(hb.id) || 0;
+      return h('button', { class: 'hbtn', 'data-testid': 'habit-btn', title: hb.long || hb.short,
+        'aria-label': `${hb.short}, logged ${n} ${n === 1 ? 'time' : 'times'}; tap to log one more`,
+        onclick: async () => { await logHabit(hb, day); show(current.st); } },
+        h('span', { class: 'hname' }, hb.short), h('span', { class: `hcount${n ? '' : ' zero'}` }, n));
+    })));
+  }
 
   const list = h('section', { class: 'timeline' });
   if (!timeline.length) list.append(h('p', { class: 'empty' }, 'Nothing logged yet for this day.'));
@@ -207,13 +244,13 @@ async function renderHome(root) {
       thumb,
       h('div', { class: 'tbody' },
         h('div', { class: 'tmeta' }, `${L.fmtTime(e.occurred_at)} · ${L.KINDS[e.kind].label}`),
-        h('div', { class: 'ttext' }, L.summary(e)))));
+        h('div', { class: 'ttext' }, L.summary(e, { habits: habitsById })))));
   }
   root.append(h('h2', {}, 'Log'), list);
   // A quiet count of what isn't backed up yet: there when you look, never in the way.
   root.append(h('footer', {}, h('button', { class: 'btn ghost', 'data-testid': 'settings', onclick: () => go('settings') }, '⚙ Settings & export'),
-    pending ? h('button', { class: 'reminder', 'data-testid': 'backup-reminder', onclick: () => go('settings') },
-      `${plural(pending, 'entry', 'entries')} not backed up`) : null));
+    pending.length ? h('button', { class: 'reminder', 'data-testid': 'backup-reminder', onclick: () => go('settings') },
+      `${andJoin(pending)} not backed up`) : null));
 }
 
 // ---------- FORM ----------
@@ -275,6 +312,8 @@ async function renderForm(root, st) {
   let finished = false;    // set once saved/discarded/deleted, so leaving doesn't re-save a draft
 
   const sameDay = await db.entriesForDay(day);
+  const allHabits = await db.allHabits();
+  const today = L.logicalDay(now());
   const ctx = {
     isWaistDay: L.isWaistDay(day) || vals.waist != null,
     morningPlan: kind === 'evening'
@@ -400,6 +439,17 @@ async function renderForm(root, st) {
       }
       case 'photos':
         return photosField();
+      case 'habit': {   // the active habits, plus this entry's own even if it has been retired
+        const opts = L.activeHabits(allHabits, day, today);
+        const own = allHabits.find((x) => x.id === vals[f.k]);
+        if (own && !opts.includes(own)) opts.unshift(own);
+        const btns = opts.map((o) => h('button', { type: 'button', class: 'pill', onclick: () => {
+          vals[f.k] = o.id; paint(); changed();
+        } }, o.short));
+        const paint = () => btns.forEach((b, i) => { b.classList.toggle('on', vals[f.k] === opts[i].id); b.setAttribute('aria-pressed', vals[f.k] === opts[i].id); });
+        paint();
+        return h('div', { class: 'chips' }, btns);
+      }
     }
   }
 
@@ -472,6 +522,26 @@ async function renderForm(root, st) {
     const label = typeof f.label === 'function' ? f.label(ctx) : f.label;
     form.append(h('div', { class: 'field', 'data-testid': `field-${f.k}` }, h('div', { class: 'flabel' }, label), widget(f)));
   }
+  // Evening: the day's habit counts, so a forgotten one can be logged with one tap.
+  // Each + is its own entry, saved at once; the evening form itself is untouched.
+  const eveningHabits = kind === 'evening' ? L.activeHabits(allHabits, day, today) : [];
+  if (eveningHabits.length) {
+    const counts = L.habitCounts(sameDay, day);
+    form.append(h('div', { class: 'field', 'data-testid': 'field-habits' },
+      h('div', { class: 'flabel' }, 'Habits today — tap + for any you forgot to log'),
+      h('div', { class: 'hlist' }, eveningHabits.map((hb) => {
+        let n = counts.get(hb.id) || 0;
+        const out = h('span', { class: `hcount${n ? '' : ' zero'}`, 'aria-live': 'polite' }, n);
+        return h('div', { class: 'hrow', 'data-testid': 'evening-habit' },
+          h('span', { class: 'hname' }, hb.short), out,
+          h('button', { type: 'button', class: 'pill', 'data-testid': 'habit-plus', 'aria-label': `Log another ${hb.short}`, onclick: async () => {
+            await logHabit(hb, day);
+            n++;
+            out.textContent = n;
+            out.classList.remove('zero');
+          } }, '+'));
+      }))));
+  }
   const shortcuts = !existing && day === L.logicalDay(now())
     ? h('div', { class: 'chips' }, [['Now', 0], ['30m ago', 30], ['1h ago', 60], ['2h ago', 120], ['4h ago', 240]]
       .map(([lbl, m]) => h('button', { type: 'button', class: 'pill', onclick: () => {
@@ -518,7 +588,7 @@ async function doExport(scope) {
   download(r.blob, L.exportFilename(scope, now()));
   settings.lastExport = now().toISOString();
   toast(`Exported ${plural(r.entries, 'entry', 'entries')}, ${plural(r.photos, 'photo')}`
-    + (r.deleted ? `, ${plural(r.deleted, 'deletion')}` : ''));
+    + (r.deleted ? `, ${plural(r.deleted, 'deletion')}` : '') + (r.habits ? `, ${plural(r.habits, 'habit change')}` : ''));
   return true;
 }
 
@@ -529,6 +599,7 @@ async function renderSettings(root) {
   const { entries, photos } = await db.counts();
   const pending = await pendingExport();
   const notChecked = await unchecked();
+  const habits = (await db.allHabits()).sort((a, b) => a.order - b.order || a.created_at.localeCompare(b.created_at));
   const persisted = await navigator.storage?.persisted?.();
   const est = await navigator.storage?.estimate?.();
   const mb = est ? (est.usage / 1e6).toFixed(1) : '?';
@@ -583,11 +654,8 @@ async function renderSettings(root) {
     if (await doExport(scope)) show(current.st);
   }
 
-  const nPending = pending.entries.length;
-  const nDeleted = pending.deleted.length;
-  const pendingText = nPending || nDeleted
-    ? [nPending ? plural(nPending, 'entry', 'entries') : '', nDeleted ? plural(nDeleted, 'deletion') : ''].filter(Boolean).join(' and ') + ' not exported yet.'
-    : 'Everything is exported.';
+  const pendingList = pendingParts(pending);
+  const pendingText = pendingList.length ? `${andJoin(pendingList)} not exported yet.` : 'Everything is exported.';
 
   const checkInput = h('input', { type: 'file', accept: '.zip,application/zip', multiple: true, hidden: true, 'data-testid': 'check-input',
     onchange: async (e) => {
@@ -597,23 +665,62 @@ async function renderSettings(root) {
       toast(`Checking ${plural(files.length, 'file')}…`);
       const r = await checkBackups(files);
       const lines = [];
-      if (!r.entries) lines.push('There are no entries on this phone to check.');
-      else if (!r.missing.length && !r.differ.length) {
-        lines.push(`All ${plural(r.entries, 'entry', 'entries')} and ${plural(r.photos, 'photo')} are in these backups.`);
+      const hb = r.habits;
+      const names = (hs) => hs.map((x) => x.short).join(', ');
+      const allGood = !r.missing.length && !r.differ.length && !hb.missing.length && !hb.differ.length;
+      if (!r.entries && !r.habitCount) lines.push('There are no entries on this phone to check.');
+      else if (allGood) {
+        const what = andJoin([r.entries ? plural(r.entries, 'entry', 'entries') : '', r.photos ? plural(r.photos, 'photo') : '',
+          r.habitCount ? plural(r.habitCount, 'habit') : ''].filter(Boolean));
+        lines.push(`All ${what} ${r.entries + r.photos + r.habitCount === 1 ? 'is' : 'are'} in these backups.`);
       } else {
         const days = (es) => L.dayRanges(es.map((x) => x.day));
         if (r.missing.length) lines.push(`${plural(r.missing.length, 'entry', 'entries')} ${r.missing.length === 1 ? 'is' : 'are'} not in these backups (${days(r.missing)}).`);
         if (r.differ.length) lines.push(`${plural(r.differ.length, 'entry', 'entries')} ${r.differ.length === 1 ? 'differs' : 'differ'} from the backup copy (${days(r.differ)}): edited since, or a photo doesn't match.`);
+        if (hb.missing.length) lines.push(`${plural(hb.missing.length, 'habit')} ${hb.missing.length === 1 ? 'is' : 'are'} not in these backups (${names(hb.missing)}).`);
+        if (hb.differ.length) lines.push(`${plural(hb.differ.length, 'habit')} ${hb.differ.length === 1 ? 'differs' : 'differ'} from the backup copy (${names(hb.differ)}): changed since.`);
         if (r.covered.length) lines.push(`${plural(r.covered.length, 'entry', 'entries')} ${r.covered.length === 1 ? 'is' : 'are'} safely backed up.`);
       }
       for (const err of r.errors) lines.push(`${err.name}: ${err.message}`);
-      const ok = r.entries && !r.missing.length && !r.differ.length && !r.errors.length;
+      const ok = (r.entries || r.habitCount) && allGood && !r.errors.length;
       await dialog({ title: ok ? 'Backups check out' : 'Backups checked', message: lines, ok: 'OK', cancel: null });
       show(current.st);
     } });
-  const checkedText = notChecked.length
-    ? `${plural(notChecked.length, 'entry', 'entries')} ${notChecked.length === 1 ? 'is' : 'are'} not in a checked backup.`
-    : entries ? 'Every entry is in a checked backup.' : '';
+  const nE = notChecked.entries.length;
+  const nH = notChecked.habits.length;
+  const checkedText = nE || nH
+    ? `${andJoin([nE ? plural(nE, 'entry', 'entries') : '', nH ? plural(nH, 'habit') : ''].filter(Boolean))} ${nE + nH === 1 ? 'is' : 'are'} not in a checked backup.`
+    : entries || habits.length ? 'Everything is in a checked backup.' : '';
+
+  // --- habits ---
+  const activeCount = habits.filter(L.isActiveNow).length;
+  const habitRow = (hb, retired) => h('div', { class: 'habitrow', 'data-testid': retired ? 'retired-row' : 'habit-row' },
+    h('div', { class: 'hinfo' }, h('strong', {}, hb.short), hb.long ? h('span', {}, hb.long) : null,
+      hb.description ? h('span', { class: 'note' }, hb.description) : null),
+    h('div', { class: 'hactions' },
+      h('button', { class: 'btn small ghost', 'data-testid': 'habit-edit', onclick: () => go('habit', { id: hb.id }) }, 'Edit'),
+      retired
+        ? h('button', { class: 'btn small', 'data-testid': 'habit-reinstate', onclick: async () => {
+          const err = L.reinstateError(hb, habits);
+          if (err) { await dialog({ title: `Can't reinstate ${hb.short} yet`, message: err, ok: 'OK', cancel: null }); return; }
+          await db.putHabit(L.reinstateHabit(hb, L.logicalDay(now()), now()));
+          toast(`${hb.short} is back on the home screen`);
+          show(current.st);
+        } }, 'Reinstate')
+        : h('button', { class: 'btn small ghost', 'data-testid': 'habit-retire', onclick: async () => {
+          if (!(await dialog({ title: `Retire ${hb.short}?`, message: 'It leaves the home screen. Its history is kept, and you can reinstate it any time.',
+            ok: 'Retire', cancel: 'Cancel' }))) return;
+          await db.putHabit(L.retireHabit(hb, L.logicalDay(now()), now()));
+          show(current.st);
+        } }, 'Retire')));
+  const retired = habits.filter((x) => !L.isActiveNow(x));
+  const habitsField = h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Habits'),
+    habits.length ? null : h('p', { class: 'note' }, 'Habits you’re working on get a button on the home screen: one tap logs one time.'),
+    habits.filter(L.isActiveNow).map((x) => habitRow(x, false)),
+    activeCount >= L.MAX_ACTIVE_HABITS ? h('p', { class: 'note' }, `You have ${L.MAX_ACTIVE_HABITS} active habits. Retire one to add another.`) : null,
+    h('button', { class: 'btn', 'data-testid': 'add-habit', disabled: activeCount >= L.MAX_ACTIVE_HABITS, onclick: () => go('habit', {}) }, '+ Add habit'),
+    retired.length ? h('div', { class: 'flabel' }, 'Retired') : null,
+    retired.map((x) => habitRow(x, true)));
 
   const importInput = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, 'data-testid': 'import-input',
     onchange: async (e) => {
@@ -632,6 +739,8 @@ async function renderSettings(root) {
     } });
 
   root.append(h('div', { class: 'form' },
+    habitsField,
+
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Backup / export'),
       h('p', { class: 'note', 'data-testid': 'counts' }, `${plural(entries, 'entry', 'entries')}, ${plural(photos, 'photo')}, ~${mb} MB. `,
         last ? `Last export ${new Date(last).toLocaleString('en-US')}.` : 'Never exported.'),
@@ -660,14 +769,16 @@ async function renderSettings(root) {
 
     h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Danger zone'),
       h('button', { class: 'btn danger', 'data-testid': 'delete-all', onclick: async () => {
-        const n = notChecked.length;
-        const message = [`${plural(entries, 'entry', 'entries')} and ${plural(photos, 'photo')} will be erased from this phone.`];
-        if (n) {
-          message.push(`${plural(n, 'entry', 'entries')} (${L.dayRanges(notChecked.map((x) => x.day))}) ${n === 1 ? "isn't" : "aren't"} in a checked backup and would be gone for good. Use Check backups first to confirm your zips have ${n === 1 ? 'it' : 'them'}.`);
-        } else if (entries) {
-          message.push('Every entry is in a checked backup.');
+        const message = [`${andJoin([plural(entries, 'entry', 'entries'), plural(photos, 'photo'), habits.length ? plural(habits.length, 'habit') : ''].filter(Boolean))} will be erased from this phone.`];
+        if (nE) {
+          message.push(`${plural(nE, 'entry', 'entries')} (${L.dayRanges(notChecked.entries.map((x) => x.day))}) ${nE === 1 ? "isn't" : "aren't"} in a checked backup and would be gone for good.`);
         }
-        if (!(await dialog({ title: 'Delete ALL data?', message, ok: n ? 'Delete anyway' : 'Continue', cancel: 'Cancel', danger: true }))) return;
+        if (nH) {
+          message.push(`${plural(nH, 'habit')} (${notChecked.habits.map((x) => x.short).join(', ')}) ${nH === 1 ? "isn't" : "aren't"} in a checked backup and would be gone for good.`);
+        }
+        if (nE || nH) message.push('Use Check backups first to confirm your zips have everything.');
+        else if (entries || habits.length) message.push('Everything is in a checked backup.');
+        if (!(await dialog({ title: 'Delete ALL data?', message, ok: nE || nH ? 'Delete anyway' : 'Continue', cancel: 'Cancel', danger: true }))) return;
         if (!(await dialog({ title: 'Are you sure?', message: 'This cannot be undone. Export first if unsure.',
           ok: 'Delete everything', cancel: 'Cancel', danger: true, requireText: 'DELETE' }))) return;
         await db.clearAll();
@@ -677,6 +788,53 @@ async function renderSettings(root) {
 
     h('p', { class: 'note' }, `${L.APP_NAME} makes no network requests. Data lives only on this phone until you export it.`),
   ));
+}
+
+// ---------- HABIT (add / edit) ----------
+async function renderHabitForm(root, st) {
+  const habits = await db.allHabits();
+  const existing = st.id ? habits.find((x) => x.id === st.id) : null;
+  root.append(h('header', { class: 'formhead' },
+    h('button', { class: 'nav', 'aria-label': 'Back', 'data-testid': 'back', onclick: () => history.back() }, '‹'),
+    h('h1', {}, existing ? `Edit ${existing.short}` : 'New habit')));
+  if (st.id && !existing) { root.append(h('p', { class: 'empty' }, 'This habit no longer exists.')); return {}; }
+
+  const base = { short: existing?.short ?? '', long: existing?.long ?? '', description: existing?.description ?? '' };
+  const short = h('input', { type: 'text', maxLength: L.HABIT_SHORT_MAX, autocomplete: 'off', 'data-testid': 'habit-short',
+    'aria-label': 'Short name', value: base.short });
+  const long = h('input', { type: 'text', autocomplete: 'off', 'data-testid': 'habit-long', 'aria-label': 'Long name', value: base.long });
+  const desc = h('textarea', { rows: 3, 'data-testid': 'habit-desc', 'aria-label': 'Description', placeholder: 'What counts as doing it?', value: base.description });
+  const vals = () => ({ short: short.value, long: long.value, description: desc.value });
+  const dirty = () => JSON.stringify(vals()) !== JSON.stringify(base);
+
+  root.append(h('div', { class: 'form' },
+    h('div', { class: 'field' }, h('div', { class: 'flabel' }, `Short name — on the button (up to ${L.HABIT_SHORT_MAX} characters)`), short),
+    h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Long name (optional)'), long),
+    h('div', { class: 'field' }, h('div', { class: 'flabel' }, 'Description (optional)'), desc)));
+
+  let saving = false;
+  const saveBtn = h('button', { class: 'btn primary', 'data-testid': 'save', onclick: async () => {
+    if (saving) return;
+    saving = true;
+    try {
+      const errors = L.validateHabit({ values: vals(), habits, id: existing?.id ?? null });
+      if (errors.length) { await dialog({ title: "Can't save yet", message: errors, ok: 'OK', cancel: null }); return; }
+      const order = Math.max(-1, ...habits.map((x) => x.order)) + 1;
+      await db.putHabit(existing ? L.editHabit(existing, vals(), now())
+        : L.newHabit({ ...vals(), day: L.logicalDay(now()), now: now(), order }));
+      toast('Habit saved');
+      history.back();
+    } finally { saving = false; }
+  } }, 'Save');
+  root.append(h('div', { class: 'actions' },
+    h('button', { class: 'btn ghost', 'data-testid': 'cancel', onclick: async () => {
+      if (dirty() && !(await dialog({ title: 'Discard changes?', message: 'What you entered on this screen will be lost.',
+        ok: 'Discard', cancel: 'Keep editing', danger: true }))) return;
+      history.back();
+    } }, 'Cancel'),
+    saveBtn));
+  root.addEventListener('shown', () => { if (!existing) short.focus(); });
+  return {};
 }
 
 // ---------- boot ----------

@@ -117,6 +117,13 @@ const SCREENS = {
   'evening check-in (edit)': (page) => page.getByTestId('checkin-evening').click(),
   'measure with 3 photos (edit)': (page) => page.getByTestId('entry-measure').click(),
   settings: (page) => page.getByTestId('settings').click(),
+  'settings (habits)': async (page) => { await page.getByTestId('settings').click(); await page.getByTestId('add-habit').scrollIntoViewIfNeeded(); },
+  'new habit': async (page) => { await page.getByTestId('settings').click(); await page.getByTestId('add-habit').click(); },
+  'edit habit (long text)': async (page) => {
+    await page.getByTestId('settings').click();
+    await page.getByTestId('habit-edit').first().click();
+    await page.getByTestId('habit-desc').fill('A long description that goes on for a while, to see that it wraps neatly and nothing runs off the edge of the screen.');
+  },
   'settings (date range)': async (page) => { await page.getByTestId('settings').click(); await page.getByTestId('export-scope-range').click(); },
   'delete-entry dialog': async (page) => { await page.getByTestId('entry-measure').click(); await page.getByTestId('delete').click(); },
   'error dialog': async (page) => {
@@ -163,7 +170,7 @@ for (const vp of VIEWPORTS) {
         if (vp.fontScale) await page.addStyleTag({ content: `html { font-size: ${vp.fontScale * 100}% }` });
         await go(page);
         if (screen.includes('dialog')) await page.getByTestId('dialog').waitFor();
-        else if (screen !== 'home (busy day)') await page.locator('.view-form, .view-settings').waitFor();
+        else if (screen !== 'home (busy day)') await page.locator('.view-form, .view-settings, .view-habit').waitFor();
         problems.push(...(await audit(page, testInfo, screen)));
       }
       expect(problems).toEqual([]);

@@ -63,6 +63,8 @@ node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
   - backups from earlier versions still import (frozen fixtures in `tests/fixtures/`)
   - every export is read back and compared with the phone's data before it counts as backed up
   - checking backups: the newest copy of each entry must match exactly, photos byte for byte; any order of zips
+  - habits: active periods through any mix of retiring and reinstating, name rules, the 6-active cap,
+    daily counts, and habits travelling with (and being checked in) every backup
   - simulator determinism and realism
   - offline-cache completeness
 - **Integration** (real IndexedDB in Chrome):
@@ -70,14 +72,16 @@ node tools/simulate.mjs out.zip --start 2026-11-16 --days 14 --seed 3
   - export → wipe → import restores the data byte for byte
   - importing twice is idempotent, and a bad backup changes nothing
   - importing a series of incremental backups in order rebuilds the data, deletions included
-  - upgrading from the v2.0 database keeps entries, photos, drafts and backup history
+  - upgrading from the v2.0 and v2.1 databases keeps entries, photos, drafts and backup history
 - **End to end:**
   - a full day of logging, then export
   - Export writes only what's new; a second export with nothing new writes no file
   - date-range and "Everything" exports
   - an export that fails its self-check says so, saves nothing and marks nothing as backed up
   - Check backups reports missing, edited-since and damaged entries by day, and remembers what passed
-  - Delete all data names the days not in a checked backup (and can still go ahead)
+  - Delete all data names the days (and habits) not in a checked backup, and can still go ahead
+  - habits: one tap logs one more, on the day being viewed; retire/reinstate (same day, next day, after a gap);
+    renaming relabels old logs; logs of retired habits still open; the evening check-in's + logs a forgotten one
   - camera photos are also saved, full size, to Downloads (gallery picks aren't)
   - opening a meal doesn't open the camera by itself
   - photo downscaling and EXIF rotation
@@ -115,7 +119,11 @@ Every browser test also fails if the page throws or logs a console error.
 - **Morning card (~45 s):** weight, waist (Mon/Wed/Fri), sleep, energy, today's planned activity.
 - **Quick buttons:** Meal, Drink, Activity, Measure, Note. Tap 📷 Camera to take a photo: it's attached to
   the entry and the full-size original is also saved to Downloads (Google Photos can show that folder).
-- **Evening card (~45 s):** whether the plan happened, what got in the way, stress, energy, caffeine.
+- **Habits:** set up to 6 in Settings (short name for the button, long name, description). Each tap of
+  a habit button on the home screen logs one occurrence; the count shows beside it. Tap a logged habit in the
+  list to add a note, fix the time or delete it. Retire a habit when you're done with it: its history stays.
+- **Evening card (~45 s):** whether the plan happened, what got in the way, stress, energy, caffeine, and today's
+  habit counts, with + for any you forgot to log.
 - **Voice:** tap 🎤 on Gboard in any text box.
 - **Interrupted?** Back out any time: your entry is kept as a draft on the home screen.
 - **Forgot something?** Use ‹ › to go to that day, or the "1h ago" buttons / time field. Tap any entry to edit it.

@@ -134,3 +134,37 @@ test('upgrading from the v2.0 database (Dec 2026) keeps entries, photos, drafts 
   await page.getByTestId('settings').click();
   await expect(page.getByTestId('checked')).toContainText('1 entry is not in a checked backup');   // new store works
 });
+
+test('upgrading from the v2.1 database (Dec 2026) keeps everything and adds habits', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-16T09:00:00-06:00'));
+  await page.route('**/favicon.ico', (r) => r.fulfill({ status: 204 }));
+  await page.goto('/fonts/OFL-LICENSE.txt');
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('sys-health', 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      db.createObjectStore('entries', { keyPath: 'id' }).createIndex('day', 'day');
+      for (const s of ['photos', 'exported', 'deleted', 'checked']) db.createObjectStore(s, { keyPath: 'id' });
+      db.createObjectStore('drafts', { keyPath: 'key' });
+    };
+    req.onsuccess = () => {
+      const tx = req.result.transaction(['entries', 'exported', 'checked'], 'readwrite');
+      const at = '2026-11-16T14:00:00.000Z';
+      tx.objectStore('entries').put({ id: 'old', kind: 'note', day: '2026-11-16', occurred_at: at, logged_at: at, updated_at: at,
+        fields: { text: 'from v2.1' }, photos: [] });
+      tx.objectStore('exported').put({ id: 'old', updated_at: at });
+      tx.objectStore('checked').put({ id: 'old', updated_at: at });
+      tx.oncomplete = () => { req.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }));
+  await page.goto('/');
+  await expect(page.getByTestId('entry-note')).toContainText('from v2.1');
+  await expect(page.getByTestId('backup-reminder')).toHaveCount(0);
+  await page.getByTestId('settings').click();
+  await expect(page.getByTestId('checked')).toContainText('Everything is in a checked backup');
+  await page.getByTestId('add-habit').click();
+  await page.getByTestId('habit-short').fill('Walk');
+  await page.getByTestId('save').click();
+  await expect(page.getByTestId('habit-row')).toContainText('Walk');
+});

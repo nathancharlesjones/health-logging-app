@@ -191,3 +191,22 @@ input:focus, textarea:focus { outline: 2px solid var(--green); border-color: tra
   background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 10;
   font-family: var(--mono); font-size: .85rem; max-width: 90vw;
 }
+
+/* habits: a quiet row under the quick buttons; each tap logs one more */
+.habits { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.hbtn {
+  flex: 1 1 auto; min-height: 44px; display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--green); background: var(--card); color: var(--green-dark);
+  font-size: .85rem; font-weight: 600;
+}
+.hbtn:active { background: var(--green-tint); }
+.hname { white-space: nowrap; }
+.hcount { font-family: var(--mono); font-weight: 600; min-width: 1.5ch; text-align: right; }
+.hcount.zero { color: var(--muted); font-weight: 400; opacity: .7; }
+.hlist { display: flex; flex-direction: column; gap: 6px; }
+.hrow { display: flex; align-items: center; gap: 12px; }
+.hrow .hname { flex: 1; font-family: var(--mono); font-size: .95rem; overflow: hidden; text-overflow: ellipsis; }
+.habitrow { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.hinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.hinfo strong { font-family: var(--mono); }
+.hactions { display: flex; gap: 6px; flex-shrink: 0; }

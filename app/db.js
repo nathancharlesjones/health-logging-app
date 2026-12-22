@@ -5,15 +5,17 @@
 //   exported: { id, updated_at }  the version of each entry last written to a backup
 //   deleted:  { id, deleted_at }  backed-up entries deleted since, not yet in a later backup
 //   checked:  { id, updated_at }  entry versions confirmed in a backup zip the user showed the app
+//   habits:   { id, short, long, description, order, periods[{from, to}], created_at, updated_at }
+//   (exported and checked also hold habits, keyed 'habit:<id>')
 // Nothing here touches the network.
 //
 // Changing the schema: bump DB_VERSION and add an `if (ev.oldVersion < N)` step
 // below. Never rename DB_NAME or drop a step, or existing data stops loading.
-import { APP_ID } from './logic.js';
+import { APP_ID, habitKey } from './logic.js';
 
 const DB_NAME = APP_ID;
-const DB_VERSION = 2;
-const STORES = ['entries', 'photos', 'drafts', 'exported', 'deleted', 'checked'];
+const DB_VERSION = 3;
+const STORES = ['entries', 'photos', 'drafts', 'exported', 'deleted', 'checked', 'habits'];
 let dbPromise = null;
 
 function open() {
@@ -30,6 +32,7 @@ function open() {
           db.createObjectStore('deleted', { keyPath: 'id' });
         }
         if (ev.oldVersion < 2) db.createObjectStore('checked', { keyPath: 'id' });   // v2.1
+        if (ev.oldVersion < 3) db.createObjectStore('habits', { keyPath: 'id' });    // v2.2
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -99,15 +102,20 @@ export const allDrafts = () => read('drafts', (s) => s.getAll());
 export const putDraft = (draft) => write(['drafts'], (tx) => tx.objectStore('drafts').put(draft));
 export const deleteDraft = (key) => write(['drafts'], (tx) => tx.objectStore('drafts').delete(key));
 
+// ---- habits ----
+export const allHabits = () => read('habits', (s) => s.getAll());
+export const putHabit = (habit) => write(['habits'], (tx) => tx.objectStore('habits').put(habit));
+
 // ---- backup bookkeeping ----
 export const allExported = () => read('exported', (s) => s.getAll());
 export const allDeleted = () => read('deleted', (s) => s.getAll());
 
 // After a backup is written: its entries are now backed up at this version, and
 // the deletions it records no longer need recording.
-export const markExported = (entries, deletedIds = []) =>
+export const markExported = (entries, deletedIds = [], habits = []) =>
   write(['exported', 'deleted'], (tx) => {
     for (const e of entries) tx.objectStore('exported').put({ id: e.id, updated_at: e.updated_at });
+    for (const h of habits) tx.objectStore('exported').put({ id: habitKey(h.id), updated_at: h.updated_at });
     for (const id of deletedIds) tx.objectStore('deleted').delete(id);
   });
 
@@ -129,8 +137,18 @@ export async function counts() {
 // Atomic import: deletions, photos and entries land together or not at all.
 // Imported entries came from a backup the user holds, so they count as exported
 // and as checked (they are, byte for byte, what that zip contains).
-export const importAll = (entries, photos, deleted = []) =>
-  write(['entries', 'photos', 'exported', 'checked'], (tx) => {
+// A habit is only replaced by a newer version, so an old backup can't undo a rename.
+export const importAll = (entries, photos, deleted = [], habits = []) =>
+  write(['entries', 'photos', 'exported', 'checked', 'habits'], (tx) => {
+    for (const h of habits) {
+      tx.objectStore('habits').get(h.id).onsuccess = (ev) => {
+        const mine = ev.target.result;
+        if (mine && mine.updated_at > h.updated_at) return;
+        tx.objectStore('habits').put(h);
+        tx.objectStore('exported').put({ id: habitKey(h.id), updated_at: h.updated_at });
+        tx.objectStore('checked').put({ id: habitKey(h.id), updated_at: h.updated_at });
+      };
+    }
     const store = tx.objectStore('entries');
     for (const { id } of deleted) {
       store.get(id).onsuccess = (ev) => {

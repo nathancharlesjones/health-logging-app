@@ -46,9 +46,9 @@ test('checking the zip just exported confirms everything, and the app remembers 
   await expect(page.getByTestId('checked')).toContainText('2 entries are not in a checked backup');
   const zip = await exportToFile(page);
   expect(await checkBackups(page, [zip])).toContain('All 2 entries and 1 photo are in these backups');
-  await expect(page.getByTestId('checked')).toContainText('Every entry is in a checked backup');
+  await expect(page.getByTestId('checked')).toContainText('Everything is in a checked backup');
   await page.reload();
-  await expect(page.getByTestId('checked')).toContainText('Every entry is in a checked backup');
+  await expect(page.getByTestId('checked')).toContainText('Everything is in a checked backup');
 });
 
 test('entries missing from the chosen zips are reported by day', async ({ page }) => {
@@ -130,7 +130,7 @@ test('Delete all data says so when everything is in a checked backup', async ({ 
   await page.getByTestId('settings').click();
   await checkBackups(page, [await exportToFile(page)]);
   await page.getByTestId('delete-all').click();
-  await expect(page.getByTestId('dialog')).toContainText('Every entry is in a checked backup');
+  await expect(page.getByTestId('dialog')).toContainText('Everything is in a checked backup');
   await expect(page.getByTestId('dialog-ok')).toHaveText('Continue');
 });
 
@@ -139,7 +139,7 @@ test('an imported backup counts as checked', async ({ page }) => {
   await page.getByTestId('settings').click();
   await page.getByTestId('import-input').setInputFiles(join(FIXTURES, 'backup-v2-2026-12.zip'));
   await dialogOk(page);
-  await expect(page.getByTestId('checked')).toContainText('Every entry is in a checked backup');
+  await expect(page.getByTestId('checked')).toContainText('Everything is in a checked backup');
 });
 
 test('the home-screen backup reminder is a quiet line, not a banner', async ({ page }) => {

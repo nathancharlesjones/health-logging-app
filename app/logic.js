@@ -19,12 +19,16 @@ export const KINDS = {
   activity: { label: 'Activity', icon: '🏃' },
   measure:  { label: 'Measure',  icon: '📏' },
   note:     { label: 'Note',     icon: '📝' },
+  habit:    { label: 'Habit',    icon: '✅' },   // logged from the home screen's habit buttons
 };
 export const QUICK = ['meal', 'drink', 'activity', 'measure', 'note'];
 
+export const MAX_ACTIVE_HABITS = 6;
+export const HABIT_SHORT_MAX = 12;
+
 export const TEXT_HINT = 'Type, or tap 🎤 on the keyboard to talk';
 
-// Field types: number | time | text | scale | chips | stepper | photos
+// Field types: number | time | text | scale | chips | stepper | photos | habit (pick one of the habits)
 // number fields: min/max are "plausible" bounds; outside them = warning, not error.
 const weight = (label) => ({ k: 'weight', t: 'number', unit: 'lb', min: 80, max: 450, label });
 const inches = (k, label, min, max) => ({ k, t: 'number', unit: 'in', min, max, label });
@@ -79,6 +83,10 @@ export const SCHEMA = {
   note: [
     { k: 'text', t: 'text', label: 'Note' },
     { k: 'photos', t: 'photos', label: 'Photo (optional)' },
+  ],
+  habit: [
+    { k: 'habit', t: 'habit', label: 'Habit' },
+    { k: 'text', t: 'text', label: 'Notes' },
   ],
 };
 
@@ -162,6 +170,7 @@ export function validate({ kind, vals, photoIds = [], occurred, now, sameDayEntr
   const { fields, errors: parseErrors } = formToFields(kind, vals);
   errors.push(...parseErrors);
   if (!Object.keys(fields).length && !photoIds.length && !parseErrors.length) errors.push('Nothing to save yet');
+  else if (kind === 'habit' && typeof fields.habit !== 'string') errors.push('Pick a habit');
   if (errors.length) return { fields, errors, warnings };
 
   for (const f of SCHEMA[kind]) {
@@ -181,8 +190,7 @@ export function buildEntry({ existing, kind, fields, photoIds, occurred, now }) 
   const nowIso = now.toISOString();
   // Backups decide what changed by comparing updated_at, so an edit must always
   // move it forward, even if the phone's clock hasn't ticked or was set back.
-  const prev = existing ? Date.parse(existing.updated_at) : NaN;
-  const updated = prev >= now.getTime() ? new Date(prev + 1).toISOString() : nowIso;
+  const updated = existing ? nextUpdated(existing.updated_at, now) : nowIso;
   return {
     id: existing?.id ?? newId(),
     kind,
@@ -197,6 +205,88 @@ export function buildEntry({ existing, kind, fields, photoIds, occurred, now }) 
 
 export const newId = () => crypto.randomUUID();
 
+// A new updated_at that is always later than the previous one.
+export function nextUpdated(prevIso, now) {
+  const prev = Date.parse(prevIso);
+  return prev >= now.getTime() ? new Date(prev + 1).toISOString() : now.toISOString();
+}
+
+// ---------- habits ----------
+// { id, short, long, description, order, created_at, updated_at,
+//   periods: [{ from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' | null }] }  — days it was active, inclusive;
+// the last period is open (to: null) while the habit is active. Habits are retired, never
+// deleted, so their logs keep a name. Each logged occurrence is an entry of kind 'habit'.
+export function newHabit({ short, long = '', description = '', day, now, order = 0 }) {
+  const at = now.toISOString();
+  return { id: newId(), short: short.trim(), long: long.trim(), description: description.trim(), order,
+    periods: [{ from: day, to: null }], created_at: at, updated_at: at };
+}
+
+export function editHabit(h, values, now) {
+  const pick = (k) => (values[k] === undefined ? h[k] : String(values[k]).trim());
+  return { ...h, short: pick('short'), long: pick('long'), description: pick('description'), updated_at: nextUpdated(h.updated_at, now) };
+}
+
+export const isActiveNow = (h) => h.periods.length > 0 && h.periods[h.periods.length - 1].to === null;
+export const isActiveOn = (h, day) => h.periods.some((p) => p.from <= day && (p.to === null || day <= p.to));
+
+// Retired on `day`: it was still active that day.
+export function retireHabit(h, day, now) {
+  if (!isActiveNow(h)) return h;
+  const periods = h.periods.map((p) => ({ ...p }));
+  const last = periods[periods.length - 1];
+  last.to = day < last.from ? last.from : day;
+  return { ...h, periods, updated_at: nextUpdated(h.updated_at, now) };
+}
+
+// Reinstated on `day`: if that's the day it was retired or the next one, the old
+// period simply continues; otherwise a new period starts.
+export function reinstateHabit(h, day, now) {
+  if (isActiveNow(h)) return h;
+  const periods = h.periods.map((p) => ({ ...p }));
+  const last = periods[periods.length - 1];
+  if (!last || day > addDays(last.to, 1)) periods.push({ from: day, to: null });
+  else last.to = null;
+  return { ...h, periods, updated_at: nextUpdated(h.updated_at, now) };
+}
+
+const byOrder = (a, b) => a.order - b.order || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+
+// Habits to show for `day`: today, those active now; a past day, those active then.
+export function activeHabits(habits, day, today) {
+  return habits.filter((h) => (day === today ? isActiveNow(h) : isActiveOn(h, day))).sort(byOrder);
+}
+
+export function validateHabit({ values, habits, id = null }) {
+  const errors = [];
+  const short = String(values.short ?? '').trim();
+  if (!short) errors.push('Give the habit a short name (it goes on the button)');
+  else if (short.length > HABIT_SHORT_MAX) errors.push(`Keep the short name to ${HABIT_SHORT_MAX} characters, so it fits on the button`);
+  const clash = habits.find((h) => h.id !== id && h.short.toLowerCase() === short.toLowerCase());
+  if (short && clash) {
+    errors.push(isActiveNow(clash) ? `There's already a habit called ${clash.short}`
+      : `There's already a habit called ${clash.short} (retired): reinstate it instead`);
+  }
+  if (!id && habits.filter(isActiveNow).length >= MAX_ACTIVE_HABITS) {
+    errors.push(`You already have ${MAX_ACTIVE_HABITS} active habits: retire one first`);
+  }
+  return errors;
+}
+
+export function reinstateError(h, habits) {
+  return habits.filter((x) => x.id !== h.id && isActiveNow(x)).length >= MAX_ACTIVE_HABITS
+    ? `You already have ${MAX_ACTIVE_HABITS} active habits: retire one before reinstating ${h.short}` : null;
+}
+
+export function habitCounts(entries, day) {
+  const counts = new Map();
+  for (const e of entries) if (e.kind === 'habit' && e.day === day) counts.set(e.fields.habit, (counts.get(e.fields.habit) || 0) + 1);
+  return counts;
+}
+
+// Habits share the exported/checked bookkeeping with entries, under their own keys.
+export const habitKey = (id) => `habit:${id}`;
+
 // A stable snapshot of form state, used to decide whether there are unsaved changes.
 export const snapshot = ({ vals, when, photoIds }) =>
   JSON.stringify({ vals: Object.fromEntries(Object.entries(vals).filter(([, v]) => !isEmpty(v)).sort(([a], [b]) => (a < b ? -1 : 1))), when, photoIds });
@@ -207,7 +297,7 @@ export const byTime = (a, b) =>
   a.occurred_at.localeCompare(b.occurred_at) || a.logged_at.localeCompare(b.logged_at) || a.id.localeCompare(b.id);
 
 // ---------- summaries ----------
-export function summary(e) {
+export function summary(e, { habits = new Map() } = {}) {
   const f = e.fields || {};
   const nPhotos = (e.photos || []).length;
   const snip = f.text ? `“${f.text.length > 70 ? f.text.slice(0, 70) + '…' : f.text}”` : '';
@@ -226,6 +316,7 @@ export function summary(e) {
     case 'measure':
       return join([f.waist != null && `waist ${f.waist}″`, f.hips != null && `hips ${f.hips}″`, f.neck != null && `neck ${f.neck}″`,
         f.weight != null && `${f.weight} lb`, nPhotos && `${nPhotos} photo${nPhotos > 1 ? 's' : ''}`]) || 'measurement';
+    case 'habit': return join([habits.get(f.habit)?.short || 'habit', snip], ' — ');
     default: return snip || (nPhotos ? 'photo' : 'note');
   }
 }
@@ -244,9 +335,14 @@ export function selectForExport({ entries, exported = [], deleted = [], scope = 
   return { entries: entries.filter((e) => seen.get(e.id) !== e.updated_at), deleted: [...deleted] };
 }
 
+export const changedHabits = ({ habits = [], exported = [] }) => {
+  const seen = new Map(exported.map((x) => [x.id, x.updated_at]));
+  return habits.filter((h) => seen.get(habitKey(h.id)) !== h.updated_at);
+};
+
 export const pendingExportCount = (args) => {
   const r = selectForExport({ ...args, scope: { type: 'new' } });
-  return r.entries.length + r.deleted.length;
+  return r.entries.length + r.deleted.length + changedHabits(args).length;
 };
 
 const stamp = (d) => `${ymd(d)}-${pad(d.getHours())}${pad(d.getMinutes())}`;
@@ -283,6 +379,9 @@ export function compareExport(source, parsed) {
   if (missing) problems.push(`${count(missing, 'entry', 'entries')} missing`);
   if (differ) problems.push(`${count(differ, 'entry', 'entries')} ${differ === 1 ? 'differs' : 'differ'}`);
   if (badPhotos) problems.push(`${count(badPhotos, 'photo')} missing or damaged`);
+  const gotHabits = new Map((parsed.habits || []).map((h) => [h.id, h]));
+  const badHabits = (source.habits || []).filter((h) => stableJson(gotHabits.get(h.id) ?? null) !== stableJson(h)).length;
+  if (badHabits) problems.push(`${count(badHabits, 'habit')} missing or different`);
   return problems;
 }
 
@@ -293,11 +392,19 @@ export function compareExport(source, parsed) {
 //   entries: phone entries; photoHashes: Map photo id -> hash of the phone's copy
 //   backups: [{ exported_at, entries, deleted, photoHashes: Map }]
 // -> { covered: [{ id, updated_at }], missing: [entry], differ: [entry] }
-export function backupCoverage({ entries, photoHashes, backups }) {
+export function backupCoverage({ entries, habits = [], photoHashes, backups }) {
   const latest = new Map();   // id -> { entry, hashes } | null (deleted)
+  const latestHabit = new Map();
   for (const b of [...backups].sort((x, y) => String(x.exported_at).localeCompare(String(y.exported_at)))) {
     for (const d of b.deleted || []) latest.set(d.id, null);
     for (const e of b.entries) latest.set(e.id, { entry: e, hashes: b.photoHashes });
+    for (const h of b.habits || []) latestHabit.set(h.id, h);
+  }
+  const hab = { covered: [], missing: [], differ: [] };
+  for (const h of habits) {
+    if (!latestHabit.has(h.id)) hab.missing.push(h);
+    else if (stableJson(latestHabit.get(h.id)) === stableJson(h)) hab.covered.push({ id: habitKey(h.id), updated_at: h.updated_at });
+    else hab.differ.push(h);
   }
   const covered = [];
   const missing = [];
@@ -310,10 +417,15 @@ export function backupCoverage({ entries, photoHashes, backups }) {
     if (ok) covered.push({ id: e.id, updated_at: e.updated_at });
     else differ.push(e);
   }
-  return { covered, missing, differ };
+  return { covered, missing, differ, habits: hab };
 }
 
 // checked: [{ id, updated_at }] — entry versions confirmed present in a backup the user showed the app.
+export function uncheckedHabits({ habits, checked }) {
+  const ok = new Map(checked.map((c) => [c.id, c.updated_at]));
+  return habits.filter((h) => ok.get(habitKey(h.id)) !== h.updated_at);
+}
+
 export function uncheckedEntries({ entries, checked }) {
   const ok = new Map(checked.map((c) => [c.id, c.updated_at]));
   return entries.filter((e) => ok.get(e.id) !== e.updated_at);
@@ -369,15 +481,27 @@ Notes
   and evening.barrier says what got in the way.
   Scales: higher = more of the named thing (stress 5 = very stressed; sleep_quality 5 = great).
   "text" fields are often voice-dictated, so expect speech-to-text quirks.
+
+Habits
+  entries.json "habits" lists every habit (all of them, in every backup):
+    id            referenced by habit entries' fields.habit
+    short, long   button label and full name; description says what counts
+    periods       [{ from, to }] days the habit was active (inclusive; to = null: still active).
+                  A habit can be retired and reinstated, so there may be gaps.
+  Each tap of a habit button is one "habit" entry, so a day can have several. There are no
+  "not done" records: on a day the habit was active, no habit entry means it wasn't logged.
+  The evening check-in shows the day's counts so forgotten ones can be added. Some habits
+  overlap with other data (e.g. a "fewer drinks" habit and the drink entries).
 `;
 }
 
 // photos: [{ id, type, data: Uint8Array }]  ->  [{ name, data }] for makeZip
-export function buildExportFiles({ entries, photos, deleted = [], scope = { type: 'all' }, now, timezone }) {
+export function buildExportFiles({ entries, photos, deleted = [], habits = [], scope = { type: 'all' }, now, timezone }) {
   const enc = new TextEncoder();
   const meta = {
     app: APP_ID, schema: EXPORT_SCHEMA_VERSION, exported_at: now.toISOString(), timezone,
     day_start_hour: DAY_START_HOUR, scope,
+    habits: [...habits].sort(byOrder),
     entries: [...entries].sort(byTime),
     deleted,
   };
@@ -407,6 +531,13 @@ export function parseExportFiles(files) {
   if (!Array.isArray(deleted) || !deleted.every((d) => d && typeof d.id === 'string')) {
     throw new Error('entries.json has a malformed deleted list');
   }
+  const habits = meta.habits ?? [];
+  if (!Array.isArray(habits)) throw new Error('entries.json has a malformed habits list');
+  habits.forEach((h, i) => {
+    const ok = h && typeof h.id === 'string' && typeof h.short === 'string' && Array.isArray(h.periods)
+      && h.periods.every((p) => p && typeof p.from === 'string');
+    if (!ok) throw new Error(`Habit ${i + 1} in entries.json is malformed`);
+  });
   const photos = files.filter((f) => f.name.startsWith('photos/') && f.name.length > 'photos/'.length).map((f) => ({
     id: f.name.slice('photos/'.length).replace(/\.[^.]+$/, ''),
     type: f.name.endsWith('.png') ? 'image/png' : 'image/jpeg',
@@ -415,5 +546,5 @@ export function parseExportFiles(files) {
   const have = new Set(photos.map((p) => p.id));
   const missing = meta.entries.flatMap((e) => e.photos).filter((id) => !have.has(id));
   if (missing.length) throw new Error(`${missing.length} photo(s) referenced by entries are missing from the zip`);
-  return { meta, entries: meta.entries, photos, deleted };
+  return { meta, entries: meta.entries, photos, deleted, habits };
 }

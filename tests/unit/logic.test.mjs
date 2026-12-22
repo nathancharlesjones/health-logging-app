@@ -93,6 +93,7 @@ test('summary: readable for every kind with full, partial and empty data', () =>
     activity: { activity: 'climb', minutes: 60, effort: 7, text: 'good session' },
     measure: { waist: 38, hips: 41, neck: 15, weight: 200 },
     note: { text: 'hello' },
+    habit: { habit: 'h1', text: 'with a friend' },
   };
   for (const kind of Object.keys(KINDS)) {
     for (const [fields, photos] of [[full[kind], ['p']], [{}, []], [{}, ['p', 'q']]]) {
@@ -108,7 +109,7 @@ test('summary: readable for every kind with full, partial and empty data', () =>
 
 test('every schema field round-trips through validate without errors when filled sensibly', () => {
   const sample = { number: (f) => String((f.min + f.max) / 2), time: () => '07:15', text: () => 'note', scale: (f) => f.n,
-    chips: (f) => (f.multi ? [f.opts[0]] : f.opts[0]), stepper: () => 1 };
+    chips: (f) => (f.multi ? [f.opts[0]] : f.opts[0]), stepper: () => 1, habit: () => 'h1' };
   for (const [kind, fields] of Object.entries(SCHEMA)) {
     const vals = Object.fromEntries(fields.filter((f) => f.t !== 'photos').map((f) => [f.k, sample[f.t](f)]));
     const r = validate({ kind, vals, occurred: now, now });

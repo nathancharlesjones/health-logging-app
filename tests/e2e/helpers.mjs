@@ -64,6 +64,7 @@ export const dump = (page) => page.evaluate(async () => {
     entries: (await db.allEntries()).sort((a, b) => a.id.localeCompare(b.id)),
     photos: photos.sort((a, b) => a.id.localeCompare(b.id)),
     drafts: (await db.allDrafts()).map((d) => ({ key: d.key, vals: d.vals, photoIds: d.photoIds, when: d.when })),
+    habits: (await db.allHabits()).sort((a, b) => a.id.localeCompare(b.id)),
   };
 });
 

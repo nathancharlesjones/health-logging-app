@@ -8,6 +8,8 @@
 //   - workouts get skipped more after poor sleep or on high-stress days
 //   - beer is likelier on Fri/Sat; some evenings end with a late snack after midnight
 //   - some entries are logged after the fact (logged_at > occurred_at)
+//   - habits: a daily walk (missed more on stressful days), stretching on cue, and
+//     one habit retired a few days in and later reinstated
 import { deflateSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -130,13 +132,34 @@ export function simulateStudy({ startDay = '2026-11-16', days = DEFAULT_DAYS, se
     if (r.chance(0.3)) evening.text = r.pick(['long day', 'good day with the kids', 'felt bloated after dinner', 'busy but fine']);
     add('evening', at(day, 21, r.int(0, 50)), evening, [], late());
   }
-  return { entries, photos };
+
+  // Habits use their own random stream, so adding them didn't change anything above.
+  const hr = rng(seed + 1000);
+  const created = at(startDay, 8, 0).toISOString();
+  const habit = (key, short, long, description, order, periods) =>
+    ({ id: `sim-${seed}-h-${key}`, short, long, description, periods, created_at: created, updated_at: created, order });
+  const habits = [
+    habit('walk', 'Walk', 'Walk after lunch', 'At least 15 minutes, outside if possible.', 0, [{ from: startDay, to: null }]),
+    habit('stretch', 'Stretch', 'Stretch when stiff', 'Any time my back or shoulders feel tight.', 1, [{ from: startDay, to: null }]),
+  ];
+  if (days > 8) {
+    habits.push(habit('nophone', 'No phone', 'No phone in bed', 'Phone stays in the kitchen overnight.', 2,
+      [{ from: startDay, to: addDays(startDay, 4) }, { from: addDays(startDay, 8), to: null }]));
+  }
+  for (let i = 0; i < days; i++) {
+    const day = addDays(startDay, i);
+    const log = (h, hh, mm, text) => add('habit', at(day, hh, mm), text ? { habit: h.id, text } : { habit: h.id }, [], hr.chance(0.2) ? hr.int(30, 300) : 0);
+    if (hr.chance(0.7)) log(habits[0], 13, hr.int(0, 40), hr.chance(0.2) ? 'short one, it was raining' : undefined);
+    for (let n = hr.int(0, 3); n > 0; n--) log(habits[1], hr.int(8, 20), hr.int(0, 59));
+    if (habits[2] && habits[2].periods.some((p) => p.from <= day && (!p.to || day <= p.to)) && hr.chance(0.6)) log(habits[2], 22, 30);
+  }
+  return { entries, photos, habits };
 }
 
 export function simulatedZip(opts = {}) {
-  const { entries, photos } = simulateStudy(opts);
+  const { entries, photos, habits } = simulateStudy(opts);
   const now = new Date();
-  return makeZip(buildExportFiles({ entries, photos, scope: { type: 'all' }, now, timezone: 'America/Chicago' }), now);
+  return makeZip(buildExportFiles({ entries, photos, habits, scope: { type: 'all' }, now, timezone: 'America/Chicago' }), now);
 }
 
 // CLI

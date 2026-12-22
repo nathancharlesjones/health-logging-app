@@ -4,7 +4,7 @@ import { SCHEMA, KINDS, QUICK, exportReadme, buildExportFiles, parseExportFiles,
 import { makeZip, readZip } from '../../app/zip.js';
 import { simulateStudy } from '../../tools/simulate.mjs';
 
-const TYPES = new Set(['number', 'time', 'text', 'scale', 'chips', 'stepper', 'photos']);
+const TYPES = new Set(['number', 'time', 'text', 'scale', 'chips', 'stepper', 'photos', 'habit']);
 const enc = new TextEncoder();
 
 test('schema is internally consistent', () => {
